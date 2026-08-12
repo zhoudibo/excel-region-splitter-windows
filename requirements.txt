@@ -1,0 +1,4 @@
+pywin32>=306; platform_system == "Windows"
+tkinterdnd2>=0.4.2
+pyinstaller>=6.3
+

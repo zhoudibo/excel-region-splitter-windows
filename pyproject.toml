@@ -1,0 +1,26 @@
+[project]
+name = "excel-region-splitter-windows"
+version = "1.0.3"
+description = "Split Excel workbooks by region or manager on Windows while preserving formatting through Excel/WPS COM automation."
+readme = "README.md"
+requires-python = ">=3.10,<3.13"
+license = { text = "MIT" }
+keywords = [
+  "excel-splitter",
+  "excel-automation",
+  "wps-office",
+  "windows-com",
+  "spreadsheet",
+  "region-splitter",
+]
+dependencies = [
+  "pywin32>=306; platform_system == 'Windows'",
+  "tkinterdnd2>=0.4.2",
+]
+
+[project.gui-scripts]
+excel-region-splitter = "region_split.app:main"
+
+[tool.setuptools.packages.find]
+include = ["region_split*"]
+

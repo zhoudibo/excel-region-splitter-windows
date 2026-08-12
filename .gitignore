@@ -1,0 +1,13 @@
+.venv/
+build/
+dist/
+*.spec
+__pycache__/
+*.py[cod]
+*.log
+.DS_Store
+拆分结果_*/
+*.xlsx
+*.xlsm
+*.xls
+
