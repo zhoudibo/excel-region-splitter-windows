@@ -21,6 +21,11 @@ jobs:
           --collect-all tkinterdnd2
           --hidden-import win32timezone
           main.py
+      - name: Run packaged self-test
+        shell: pwsh
+        run: |
+          $process = Start-Process -FilePath ".\dist\Excel多Sheet拆分工具-Windows.exe" -ArgumentList "--self-test" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { exit $process.ExitCode }
       - uses: actions/upload-artifact@v4
         with:
           name: Excel多Sheet拆分工具-Windows-x64
@@ -47,6 +52,8 @@ jobs:
           --collect-all tkinterdnd2
           --hidden-import appscript
           main.py
+      - name: Run packaged self-test
+        run: dist/Excel多Sheet拆分工具.app/Contents/MacOS/Excel多Sheet拆分工具 --self-test
       - run: ditto -c -k --sequesterRsrc --keepParent "dist/Excel多Sheet拆分工具.app" "dist/${{ matrix.artifact }}.zip"
       - uses: actions/upload-artifact@v4
         with:
