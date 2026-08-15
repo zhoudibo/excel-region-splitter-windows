@@ -3,7 +3,9 @@ import unittest
 from pathlib import Path
 
 from region_split.config import load_config, save_config
-from region_split.engine import Mapping, detect_tables, discover_targets, match_row, plan_sheet
+from region_split.engine import (
+    Mapping, detect_split_tables, detect_tables, discover_targets, match_row, plan_sheet,
+)
 from region_split.models import ManualTableRule, MatchState, SheetRule, SplitConfig
 
 
@@ -128,16 +130,50 @@ class EngineTests(unittest.TestCase):
     def test_config_round_trip(self):
         config = SplitConfig(sheets=[SheetRule(
             name="部门数据",
-            primary_headers=("部门",),
+            split_column=2,
             manual_tables=[ManualTableRule(1, 2, 3, primary_col=2)],
         )])
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "rule.json"
             save_config(config, path)
             loaded = load_config(path)
-        self.assertEqual(loaded.schema_version, 2)
-        self.assertEqual(loaded.sheets[0].primary_headers, ("部门",))
+        self.assertEqual(loaded.schema_version, 3)
+        self.assertEqual(loaded.sheets[0].split_column, 2)
         self.assertEqual(loaded.sheets[0].manual_tables[0].header_end_row, 2)
+
+    def test_single_column_auto_detects_multiple_vertical_tables(self):
+        matrix = [
+            ["月度报表", None, None],
+            ["地区", "产品", "数量"],
+            ["华北", "甲", 1],
+            ["华东", "乙", 2],
+            [None, None, None],
+            ["第二张表", None, None],
+            [None, None, None],
+            ["地区", "产品", "金额"],
+            ["华北/华南", "丙", 30],
+            ["华东", "丁", 40],
+        ]
+        rule = SheetRule("多表", split_column=1)
+        tables = detect_split_tables(matrix, rule)
+        self.assertEqual([item.header_end_row for item in tables], [2, 8])
+        self.assertTrue(all(item.primary_col == 1 and item.secondary_col is None for item in tables))
+        self.assertEqual(discover_targets(matrix, tables), ["华北", "华东", "华南"])
+        north = plan_sheet("多表", matrix, tables, "华北", Mapping.empty(), rule)
+        south = plan_sheet("多表", matrix, tables, "华南", Mapping.empty(), rule)
+        self.assertEqual(north.kept_rows, {3, 9})
+        self.assertEqual(south.kept_rows, {9})
+
+    def test_single_column_manual_multiline_headers_use_same_column(self):
+        matrix = [["标题", None], ["2026", None], ["门店", "金额"], ["一店", 1], ["二店", 2]]
+        rule = SheetRule(
+            "门店",
+            split_column=1,
+            manual_tables=[ManualTableRule(1, 3, 4)],
+        )
+        table = detect_split_tables(matrix, rule)[0]
+        self.assertEqual((table.header_start_row, table.header_end_row, table.primary_col), (1, 3, 1))
+        self.assertEqual(discover_targets(matrix, [table]), ["一店", "二店"])
 
 
 if __name__ == "__main__":

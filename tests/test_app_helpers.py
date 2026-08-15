@@ -17,6 +17,7 @@ class AppHelperTests(unittest.TestCase):
     def test_output_template(self):
         self.assertEqual(output_label("报表_{target}_{sources}", "华北", {"经理乙", "经理甲"}),
                          "报表_华北_经理乙、经理甲")
+        self.assertEqual(output_label("拆分_{value}", "华东", set()), "拆分_华东")
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ from .models import MatchState, RowRange, SheetPlan, SheetRule, TableSpec
 
 
 TOKEN_SPLIT_RE = re.compile(r"[\s/\\、,，;；|｜&＋+]+")
+STRUCTURAL_LABELS = {"总计", "合计", "小计", "说明", "备注", "汇总", "标题"}
 
 
 def normalize(value: object) -> str:
@@ -181,6 +182,100 @@ def detect_tables(
     return tables
 
 
+def detect_split_tables(
+    matrix: Sequence[Sequence[object]],
+    rule: SheetRule,
+    *,
+    first_row: int = 1,
+    first_col: int = 1,
+) -> list[TableSpec]:
+    """Detect vertical tables for the V3 single-column workflow.
+
+    A completely blank row separates table blocks.  Inside each block the
+    first row containing both a value in the chosen split column and at least
+    two populated cells is treated as the final header row.  Title rows above
+    it remain untouched.  Users can provide header rows manually when a sheet
+    has an unusual multi-line header.
+    """
+    split_col = rule.split_column
+    if not matrix or split_col is None:
+        return []
+    last_row = first_row + len(matrix) - 1
+    workbook_last_col = first_col + max((len(row) for row in matrix), default=0) - 1
+
+    if rule.manual_tables:
+        return [
+            TableSpec(
+                header_start_row=item.header_start_row,
+                header_end_row=item.header_end_row,
+                first_data_row=item.data_start_row,
+                last_data_row=item.data_end_row or last_row,
+                first_col=item.first_col,
+                last_col=item.last_col or workbook_last_col,
+                primary_col=split_col,
+                secondary_col=None,
+                source="manual-single-column",
+            )
+            for item in rule.manual_tables
+        ]
+
+    def row_values(row_num: int) -> list[object]:
+        return list(matrix[row_num - first_row])
+
+    def populated_columns(row_num: int) -> list[int]:
+        return [
+            first_col + offset
+            for offset, value in enumerate(row_values(row_num))
+            if normalize(value)
+        ]
+
+    bands: list[tuple[int, int]] = []
+    start: int | None = None
+    for row_num in range(first_row, last_row + 1):
+        has_content = bool(populated_columns(row_num))
+        if has_content and start is None:
+            start = row_num
+        elif not has_content and start is not None:
+            bands.append((start, row_num - 1))
+            start = None
+    if start is not None:
+        bands.append((start, last_row))
+
+    tables: list[TableSpec] = []
+    for band_start, band_end in bands:
+        header_row: int | None = None
+        for row_num in range(band_start, band_end):
+            selected = normalize(_value(matrix, row_num, split_col, first_row, first_col))
+            later_has_value = any(
+                normalize(_value(matrix, later, split_col, first_row, first_col))
+                for later in range(row_num + 1, band_end + 1)
+            )
+            if selected and len(populated_columns(row_num)) >= 2 and later_has_value:
+                header_row = row_num
+                break
+        if header_row is None:
+            continue
+        used_cols = sorted({
+            col
+            for row_num in range(band_start, band_end + 1)
+            for col in populated_columns(row_num)
+        })
+        if not used_cols:
+            continue
+        tables.append(TableSpec(
+            header_start_row=band_start,
+            header_end_row=header_row,
+            first_data_row=header_row + 1,
+            last_data_row=band_end,
+            first_col=used_cols[0],
+            last_col=used_cols[-1],
+            primary_col=split_col,
+            secondary_col=None,
+            source="auto-single-column",
+        ))
+    return tables
+
+
 def match_row(
     primary_value: object,
     secondary_value: object,
@@ -192,6 +287,8 @@ def match_row(
     target = normalize(target)
     direct_tokens = tokenize(primary_value)
     source_tokens = tokenize(secondary_value)
+    if (direct_tokens or source_tokens) and (direct_tokens | source_tokens) <= STRUCTURAL_LABELS:
+        return MatchState.STRUCTURAL
     known_targets = set(mapping.targets)
     known_sources = set(mapping.source_to_targets)
 
@@ -279,7 +376,6 @@ def discover_targets(
     first_row: int = 1,
     first_col: int = 1,
 ) -> list[str]:
-    structural_labels = {"总计", "合计", "小计", "说明", "备注", "汇总", "标题"}
     targets: list[str] = []
     seen: set[str] = set()
     for table in tables:
@@ -288,7 +384,7 @@ def discover_targets(
             continue
         for row_num in range(table.first_data_row, table.last_data_row + 1):
             for token in tokenize(_value(matrix, row_num, discovery_col, first_row, first_col)):
-                if token and token not in structural_labels and token not in seen:
+                if token and token not in STRUCTURAL_LABELS and token not in seen:
                     seen.add(token)
                     targets.append(token)
     return targets

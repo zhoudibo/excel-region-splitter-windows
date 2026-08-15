@@ -1,17 +1,16 @@
 # Cross-platform Excel Multi-Sheet Splitter
 
-A local desktop tool for Windows 10/11 and macOS that splits complex Excel workbooks by region, manager, department, store, or any primary field plus optional mapping. It copies the complete workbook and lets desktop Excel/WPS delete non-matching rows, preserving existing cells and workbook objects instead of rebuilding them.
+A local desktop tool for Windows 10/11 and macOS that splits complex Excel workbooks by one selected column per worksheet. Values in that column become output identifiers directly, with no primary field, auxiliary field, or mapping sheet required. It copies the complete workbook and lets desktop Excel/WPS delete non-matching rows, preserving existing cells and workbook objects instead of rebuilding them.
 
 ## Highlights
 
 - File picker and drag-and-drop for `.xlsx`, `.xlsm`, and `.xls`.
 - Per-sheet modes: Split, Keep, or Exclude.
-- Configurable mapping sheet and target/source columns.
-- Direct target discovery when no mapping sheet exists.
+- Exactly one split column per worksheet; direct value discovery with no mapping.
 - Automatic or manual detection of multiple tables in one worksheet.
 - Multi-value rows such as `Manager A/Manager B` are included in both outputs.
 - Per-sheet empty-output policy: keep the formatted empty sheet or remove it.
-- Reusable JSON rule templates and `{target}` / `{sources}` filename templates.
+- Reusable JSON rule templates and a `{value}` filename template.
 - Timestamped output folder and detailed split log.
 - Windows uses Microsoft Excel COM and falls back to WPS COM; macOS uses Microsoft Excel for Mac through xlwings/appscript.
 

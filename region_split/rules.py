@@ -42,21 +42,14 @@ def unique_output_label(target: str, sources: Iterable[str]) -> str:
 def output_label(template: str, target: str, sources: Iterable[str]) -> str:
     source_text = "、".join(sorted({normalize(item) for item in sources if normalize(item)}))
     try:
-        rendered = (template or "{target}_{sources}").format(target=target, sources=source_text)
+        rendered = (template or "{value}").format(value=target, target=target, sources=source_text)
     except (KeyError, ValueError) as exc:
-        raise ValueError("输出文件名模板仅支持 {target} 和 {sources}") from exc
+        raise ValueError("输出文件名模板仅支持 {value}（兼容旧版 {target}、{sources}）") from exc
     return safe_filename(rendered.rstrip("_ -") or target)
 
 
 def default_rule_for_sheet(name: str) -> SheetRule:
     if name == "对应关系":
         return SheetRule(name=name, mode="keep")
-    detection = {
-        "只有经理 且有重叠": "secondary",
-        "只有地区": "primary",
-        "地区+经理": "auto",
-        "有地区": "both",
-        "0进量代表": "both",
-    }.get(name, "auto")
     empty_policy = "delete" if name == "0进量代表" else "keep_empty"
-    return SheetRule(name=name, mode="split", empty_policy=empty_policy, detection=detection)
+    return SheetRule(name=name, mode="split", empty_policy=empty_policy)

@@ -61,6 +61,10 @@ class SheetRule:
     name: str
     mode: str = "split"  # split | keep | drop
     empty_policy: str = "keep_empty"  # keep_empty | delete
+    # V3: every split sheet has exactly one split column.  Values in this
+    # column are output categories directly; no mapping/auxiliary field is
+    # required.
+    split_column: int | None = None
     detection: str = "auto"  # auto | primary | secondary | both
     remove_filtered_rows: bool = True
     primary_headers: tuple[str, ...] = field(default_factory=lambda: DEFAULT_PRIMARY_HEADERS)
@@ -82,11 +86,11 @@ class SheetRule:
 
 @dataclass
 class SplitConfig:
-    schema_version: int = 2
+    schema_version: int = 3
     mapping_sheet: str = "对应关系"
     mapping_target_col: int = 1
     mapping_source_col: int = 2
-    output_name_template: str = "{target}_{sources}"
+    output_name_template: str = "{value}"
     sheets: list[SheetRule] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:

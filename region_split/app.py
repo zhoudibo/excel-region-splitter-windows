@@ -19,25 +19,34 @@ except Exception:
 
 from .config import load_config, save_config
 from .models import ManualTableRule, SheetRule, SplitConfig
-from .parsing import column_number, header_rows, manual_parts, split_headers
+from .parsing import column_number, header_rows, manual_parts
 from .platform_backend import backend_name, read_workbook_info, split_workbook
 from .rules import default_rule_for_sheet
 
 
-APP_TITLE = "Excel 多Sheet通用拆分工具"
-APP_VERSION = "2.0.0-alpha.1"
+APP_TITLE = "Excel 多Sheet单列拆分工具"
+APP_VERSION = "2.1.0-alpha.1"
 LOG_PATH = Path(tempfile.gettempdir()) / "Excel多Sheet拆分工具.log"
+
+
+def column_letter(number: int | None) -> str:
+    if not number:
+        return ""
+    result = ""
+    while number:
+        number, remainder = divmod(number - 1, 26)
+        result = chr(65 + remainder) + result
+    return result
 
 
 class App:
     def __init__(self, root):
         self.root = root
         self.root.title(f"{APP_TITLE} {APP_VERSION}")
-        self.root.geometry("1320x760")
-        self.root.minsize(1080, 620)
+        self.root.geometry("980x720")
+        self.root.minsize(820, 580)
         self.source = tk.StringVar()
-        self.mapping_sheet = tk.StringVar(value="对应关系")
-        self.output_template = tk.StringVar(value="{target}_{sources}")
+        self.output_template = tk.StringVar(value="{value}")
         self.status = tk.StringVar(value="请选择或拖入 Excel 文件")
         self.remove_filtered_rows = tk.BooleanVar(value=True)
         self.info = None
@@ -52,7 +61,7 @@ class App:
         ttk.Label(outer, text=APP_TITLE, font=("Microsoft YaHei UI", 18, "bold")).pack(anchor="w")
         ttk.Label(
             outer,
-            text=f"当前后端：{backend_name()}｜按任意主字段/辅助映射拆分，保留行不重建单元格。",
+            text=f"当前后端：{backend_name()}｜每个 Sheet 只选一个拆分列；列值直接作为文件标识。",
             foreground="#555",
         ).pack(anchor="w", pady=(2, 10))
 
@@ -62,29 +71,24 @@ class App:
         entry.pack(side="left", fill="x", expand=True)
         ttk.Button(file_row, text="选择 Excel", command=self.choose_file).pack(side="left", padx=(8, 0))
         ttk.Button(file_row, text="读取/刷新结构", command=self.load_file).pack(side="left", padx=(8, 0))
-        if DND_FILES and hasattr(entry, "drop_target_register"):
+        if getattr(self.root, "_dnd_available", False) and DND_FILES and hasattr(entry, "drop_target_register"):
             entry.drop_target_register(DND_FILES)
             entry.dnd_bind("<<Drop>>", self._drop)
 
         config_row = ttk.Frame(outer)
         config_row.pack(fill="x", pady=(8, 4))
-        ttk.Label(config_row, text="映射Sheet：").pack(side="left")
-        ttk.Entry(config_row, textvariable=self.mapping_sheet, width=18).pack(side="left")
-        ttk.Label(config_row, text="文件名：").pack(side="left", padx=(12, 0))
+        ttk.Label(config_row, text="文件名模板：").pack(side="left")
         ttk.Entry(config_row, textvariable=self.output_template, width=22).pack(side="left")
         ttk.Button(config_row, text="导入规则模板", command=self.import_template).pack(side="left", padx=(12, 0))
         ttk.Button(config_row, text="导出规则模板", command=self.export_template).pack(side="left", padx=(8, 0))
-        ttk.Label(config_row, text="多表手动示例：表头 1-3;10，主列 A;D；无列填 -", foreground="#666").pack(side="right")
+        ttk.Label(config_row, text="可用 {value}；多表表头示例：1-3;10", foreground="#666").pack(side="right")
 
         self.summary = ttk.Label(outer, text="", foreground="#176b3a")
         self.summary.pack(anchor="w", pady=(6, 6))
 
         headers = ttk.Frame(outer)
         headers.pack(fill="x")
-        columns = (
-            ("Sheet", 25), ("处理", 9), ("主字段表头", 19), ("辅助字段表头", 19),
-            ("识别", 11), ("表头行", 9), ("主列", 7), ("辅助列", 7), ("无数据", 11),
-        )
+        columns = (("Sheet", 38), ("处理", 11), ("拆分列（唯一）", 16), ("表头行（可选）", 18), ("无数据", 14))
         for index, (label, width) in enumerate(columns):
             ttk.Label(headers, text=label, width=width, font=("Microsoft YaHei UI", 9, "bold")).grid(
                 row=0, column=index, sticky="w"
@@ -137,8 +141,7 @@ class App:
 
     def _config(self) -> SplitConfig:
         return SplitConfig(
-            mapping_sheet=self.mapping_sheet.get().strip() or "对应关系",
-            output_name_template=self.output_template.get().strip() or "{target}_{sources}",
+            output_name_template=self.output_template.get().strip() or "{value}",
             sheets=self._rules(),
         )
 
@@ -148,7 +151,6 @@ class App:
             return
         try:
             config = load_config(path)
-            self.mapping_sheet.set(config.mapping_sheet)
             self.output_template.set(config.output_name_template)
             self.loaded_rules = {item.name: item for item in config.sheets}
             if self.info:
@@ -176,10 +178,15 @@ class App:
             return
         self.status.set(f"正在通过 {backend_name()} 读取工作簿结构……")
         self.run_button.config(state="disabled")
-        rules = list(self.loaded_rules.values()) or (self._rules() if self.rows else None)
+        try:
+            rules = self._rules() if self.rows else (list(self.loaded_rules.values()) or None)
+        except Exception as exc:
+            self._show_error("规则校验失败", exc)
+            return
+        if rules:
+            self.loaded_rules = {item.name: item for item in rules}
         config = SplitConfig(
-            mapping_sheet=self.mapping_sheet.get().strip() or "对应关系",
-            output_name_template=self.output_template.get().strip() or "{target}_{sources}",
+            output_name_template=self.output_template.get().strip() or "{value}",
             sheets=rules or [],
         )
         threading.Thread(target=self._load_worker, args=(path, rules, config), daemon=True).start()
@@ -201,90 +208,59 @@ class App:
             default = self.loaded_rules.get(name, default_rule_for_sheet(name))
             values = {
                 "mode": tk.StringVar(value={"split": "拆分", "keep": "保留", "drop": "不保留"}[default.mode]),
-                "primary": tk.StringVar(value="、".join(default.primary_headers)),
-                "secondary": tk.StringVar(value="、".join(default.secondary_headers)),
-                "detection": tk.StringVar(value={
-                    "auto": "自动", "primary": "主字段", "region": "主字段",
-                    "secondary": "辅助字段", "manager": "辅助字段", "both": "两者",
-                }.get(default.detection, "自动")),
                 "header_rows": tk.StringVar(),
-                "primary_col": tk.StringVar(),
-                "secondary_col": tk.StringVar(),
+                "split_col": tk.StringVar(value=column_letter(default.split_column)),
                 "empty": tk.StringVar(value="删除Sheet" if default.empty_policy == "delete" else "保留空表"),
             }
             if default.manual_tables:
                 values["header_rows"].set(";".join(
                     f"{item.header_start_row}-{item.header_end_row}" for item in default.manual_tables
                 ))
-                values["primary_col"].set(";".join(str(item.primary_col or "-") for item in default.manual_tables))
-                values["secondary_col"].set(";".join(
-                    str(item.secondary_col or "-") for item in default.manual_tables
-                ))
             diag = info.get("diagnostics", {}).get(name, {})
-            suffix = f" [{diag.get('tables', 0)}表]" if name != self.mapping_sheet.get() else " [映射]"
-            ttk.Label(self.sheet_frame, text=name + suffix, width=25).grid(row=row_num, column=0, sticky="w", pady=3)
+            suffix = f" [{diag.get('tables', 0)}表]" if diag.get("tables") else ""
+            ttk.Label(self.sheet_frame, text=name + suffix, width=38).grid(row=row_num, column=0, sticky="w", pady=3)
             ttk.Combobox(self.sheet_frame, textvariable=values["mode"], values=("拆分", "保留", "不保留"),
-                         width=8, state="readonly").grid(row=row_num, column=1)
-            ttk.Entry(self.sheet_frame, textvariable=values["primary"], width=19).grid(row=row_num, column=2)
-            ttk.Entry(self.sheet_frame, textvariable=values["secondary"], width=19).grid(row=row_num, column=3)
-            ttk.Combobox(self.sheet_frame, textvariable=values["detection"],
-                         values=("自动", "主字段", "辅助字段", "两者"), width=10,
-                         state="readonly").grid(row=row_num, column=4)
-            ttk.Entry(self.sheet_frame, textvariable=values["header_rows"], width=8).grid(row=row_num, column=5)
-            ttk.Entry(self.sheet_frame, textvariable=values["primary_col"], width=6).grid(row=row_num, column=6)
-            ttk.Entry(self.sheet_frame, textvariable=values["secondary_col"], width=6).grid(row=row_num, column=7)
+                         width=10, state="readonly").grid(row=row_num, column=1)
+            last_col = max(int(diag.get("last_col", 1)), default.split_column or 1)
+            choices = [column_letter(col) for col in range(1, last_col + 1)]
+            ttk.Combobox(self.sheet_frame, textvariable=values["split_col"], values=choices,
+                         width=14, state="readonly").grid(row=row_num, column=2)
+            ttk.Entry(self.sheet_frame, textvariable=values["header_rows"], width=16).grid(row=row_num, column=3)
             ttk.Combobox(self.sheet_frame, textvariable=values["empty"], values=("保留空表", "删除Sheet"),
-                         width=10, state="readonly").grid(row=row_num, column=8)
+                         width=12, state="readonly").grid(row=row_num, column=4)
             self.rows[name] = values
 
-        mapping = info.get("mapping", {})
-        mapping_text = "；".join(f"{target}：{'、'.join(sources) or '直接匹配'}" for target, sources in mapping.items())
         target_count = len(info.get("targets", []))
-        mapping_state = "已找到映射表" if info.get("mapping_sheet_found") else "未找到映射表，将从主字段发现目标"
         self.summary.config(
-            text=f"已连接 {info['office']}｜{len(info['sheets'])} 个 Sheet｜{target_count} 个目标｜{mapping_state}"
-                 + (f"\n{mapping_text}" if mapping_text else "")
+            text=f"已连接 {info['office']}｜{len(info['sheets'])} 个 Sheet｜当前识别 {target_count} 个拆分值"
         )
-        self.status.set("请确认规则；修改表头名称后可点击“读取/刷新结构”重新识别。")
+        self.status.set("请为每个“拆分”Sheet选择唯一拆分列；特殊表格可填写表头行，再刷新结构。")
         self.run_button.config(state="normal")
 
     def _rules(self) -> list[SheetRule]:
         mode_map = {"拆分": "split", "保留": "keep", "不保留": "drop"}
-        detection_map = {"自动": "auto", "主字段": "primary", "辅助字段": "secondary", "两者": "both"}
         rules = []
         for name, values in self.rows.items():
             manual = []
             header_parts = manual_parts(values["header_rows"].get())
-            primary_parts = manual_parts(values["primary_col"].get())
-            secondary_parts = manual_parts(values["secondary_col"].get())
-            for label, parts in (("主列", primary_parts), ("辅助列", secondary_parts)):
-                if len(parts) not in {0, 1, len(header_parts)}:
-                    raise ValueError(f"Sheet“{name}”的{label}数量必须为 1 或与表头数量一致。")
+            split_col = column_number(values["split_col"].get())
+            if mode_map[values["mode"].get()] == "split" and not split_col:
+                raise ValueError(f"Sheet“{name}”设为拆分，请选择一个拆分列。")
             for index, header_text in enumerate(header_parts):
                 header_range = header_rows(header_text)
-                primary_text = primary_parts[index if len(primary_parts) > 1 else 0] if primary_parts else ""
-                secondary_text = secondary_parts[index if len(secondary_parts) > 1 else 0] if secondary_parts else ""
-                primary_col = column_number(primary_text)
-                secondary_col = column_number(secondary_text)
-                if not primary_col and detection_map[values["detection"].get()] != "secondary":
-                    raise ValueError(f"Sheet“{name}”设置了手动表头行，但第{index + 1}张表未填写主列。")
                 next_start = header_rows(header_parts[index + 1])[0] if index + 1 < len(header_parts) else None
                 manual.append(ManualTableRule(
                     header_start_row=header_range[0],
                     header_end_row=header_range[1],
                     data_start_row=header_range[1] + 1,
                     data_end_row=next_start - 1 if next_start else None,
-                    primary_col=primary_col,
-                    secondary_col=secondary_col,
                 ))
             rules.append(SheetRule(
                 name=name,
                 mode=mode_map[values["mode"].get()],
                 empty_policy="delete" if values["empty"].get() == "删除Sheet" else "keep_empty",
-                detection=detection_map[values["detection"].get()],
+                split_column=split_col,
                 remove_filtered_rows=self.remove_filtered_rows.get(),
-                primary_headers=split_headers(values["primary"].get()),
-                secondary_headers=split_headers(values["secondary"].get()),
                 manual_tables=manual,
             ))
         return rules
@@ -296,18 +272,6 @@ class App:
             rules = self._rules()
         except Exception as exc:
             messagebox.showerror("规则校验失败", str(exc))
-            return
-        warnings = [
-            name for name, diag in self.info.get("diagnostics", {}).items()
-            if self.rows.get(name) and self.rows[name]["mode"].get() == "拆分" and not diag.get("tables")
-        ]
-        if warnings:
-            messagebox.showerror(
-                "预检未通过",
-                "以下 Sheet 设为拆分，但未识别到表格：\n\n"
-                + "\n".join(warnings)
-                + "\n\n请修改表头名称/手动规则，或将 Sheet 改为保留/不保留。",
-            )
             return
         if not any(rule.mode == "split" for rule in rules):
             if not messagebox.askyesno("确认", "没有 Sheet 设为拆分，仍要生成目标副本吗？"):
@@ -372,8 +336,19 @@ class App:
 
 
 def main():
-    root_cls = TkinterDnD.Tk if TkinterDnD else tk.Tk
-    root = root_cls()
+    # Some macOS Python/Tcl combinations can import tkinterdnd2 while its
+    # native tkdnd library is incompatible.  File selection must still work,
+    # so gracefully fall back to plain Tk instead of aborting at startup.
+    if TkinterDnD:
+        try:
+            root = TkinterDnD.Tk()
+            root._dnd_available = True
+        except Exception:
+            root = tk.Tk()
+            root._dnd_available = False
+    else:
+        root = tk.Tk()
+        root._dnd_available = False
     try:
         ttk.Style().theme_use("vista" if sys.platform == "win32" else "clam")
     except Exception:

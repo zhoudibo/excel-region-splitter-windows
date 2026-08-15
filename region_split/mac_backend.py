@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .com_backend import SplitCancelled
-from .engine import Mapping, detect_tables, discover_targets, plan_sheet
+from .engine import Mapping, detect_split_tables, discover_targets, plan_sheet
 from .models import SheetRule, SplitConfig
 from .rules import default_rule_for_sheet, output_label
 
@@ -102,21 +102,13 @@ def read_workbook_info(
         book = app.books.open(str(Path(path).resolve()), update_links=False, read_only=True)
         config = config or SplitConfig()
         names = [sheet.name for sheet in book.sheets]
-        mapping = Mapping.empty()
-        if config.mapping_sheet in names:
-            mapping = _read_mapping(
-                book.sheets[config.mapping_sheet], config.mapping_target_col, config.mapping_source_col
-            )
         rule_by_name = {item.name: item for item in (rules or [])}
-        diagnostics, discovered, seen = {}, [], set(mapping.targets)
+        diagnostics, discovered, seen = {}, [], set()
         for name in names:
-            if name == config.mapping_sheet:
-                diagnostics[name] = {"tables": 0, "note": "映射表，默认原样保留"}
-                continue
             rule = rule_by_name.get(name, default_rule_for_sheet(name))
-            first_row, first_col, _, _, values = _read_sheet(book.sheets[name])
-            tables = detect_tables(values, rule, first_row=first_row, first_col=first_col)
-            if rule.mode == "split" and not mapping.targets:
+            first_row, first_col, _, last_col, values = _read_sheet(book.sheets[name])
+            tables = detect_split_tables(values, rule, first_row=first_row, first_col=first_col)
+            if rule.mode == "split":
                 for target in discover_targets(values, tables, first_row=first_row, first_col=first_col):
                     if target not in seen:
                         seen.add(target)
@@ -130,21 +122,19 @@ def read_workbook_info(
                         "header_end": item.header_end_row,
                         "data_start": item.first_data_row,
                         "data_end": item.last_data_row,
-                        "primary_col": item.primary_col,
-                        "secondary_col": item.secondary_col,
+                        "split_col": item.primary_col,
                     }
                     for item in tables
                 ],
-                "note": "" if tables else "未自动识别到拆分表头",
+                "first_col": first_col,
+                "last_col": last_col,
+                "note": "" if tables else ("请选择拆分列" if rule.split_column is None else "未识别到表格；可填写表头行"),
             }
-        targets = mapping.targets + discovered
         return {
             "office": "Microsoft Excel for Mac",
             "sheets": names,
-            "targets": targets,
-            "regions": targets,
-            "mapping": {key: sorted(mapping.target_to_sources.get(key, set())) for key in mapping.targets},
-            "mapping_sheet_found": config.mapping_sheet in names,
+            "targets": discovered,
+            "regions": discovered,
             "diagnostics": diagnostics,
         }
     finally:
@@ -166,32 +156,27 @@ def split_workbook(source: str, rules: list[SheetRule], progress=None, cancel_ev
         source_book = app.books.open(str(source_path), update_links=False, read_only=True)
         names = [sheet.name for sheet in source_book.sheets]
         mapping = Mapping.empty()
-        if config.mapping_sheet in names:
-            mapping = _read_mapping(
-                source_book.sheets[config.mapping_sheet], config.mapping_target_col, config.mapping_source_col
-            )
         rule_by_name = {item.name: item for item in rules}
-        targets, seen = list(mapping.targets), set(mapping.targets)
-        if not mapping.targets:
-            for name in names:
-                rule = rule_by_name.get(name, default_rule_for_sheet(name))
-                if rule.mode != "split" or name == config.mapping_sheet:
-                    continue
-                first_row, first_col, _, _, values = _read_sheet(source_book.sheets[name])
-                tables = detect_tables(values, rule, first_row=first_row, first_col=first_col)
-                for target in discover_targets(values, tables, first_row=first_row, first_col=first_col):
-                    if target not in seen:
-                        seen.add(target)
-                        targets.append(target)
+        targets, seen = [], set()
+        for name in names:
+            rule = rule_by_name.get(name, default_rule_for_sheet(name))
+            if rule.mode != "split":
+                continue
+            first_row, first_col, _, _, values = _read_sheet(source_book.sheets[name])
+            tables = detect_split_tables(values, rule, first_row=first_row, first_col=first_col)
+            for target in discover_targets(values, tables, first_row=first_row, first_col=first_col):
+                if target not in seen:
+                    seen.add(target)
+                    targets.append(target)
         source_book.close()
         source_book = None
         if not targets:
-            raise ValueError("没有发现可拆分的目标值。请检查映射表、表头或手动规则。")
+            raise ValueError("没有发现可拆分值。请为拆分 Sheet 选择一列，并检查该列的数据或表头行。")
 
         for index, target in enumerate(targets, start=1):
             if cancel_event is not None and cancel_event.is_set():
                 raise SplitCancelled("用户已取消拆分任务。")
-            sources = mapping.target_to_sources.get(target, set())
+            sources: set[str] = set()
             output = output_dir / f"{output_label(config.output_name_template, target, sources)}{source_path.suffix.lower()}"
             shutil.copyfile(source_path, output)
             if progress:
@@ -204,14 +189,14 @@ def split_workbook(source: str, rules: list[SheetRule], progress=None, cancel_ev
                     rule = rule_by_name.get(name, SheetRule(name, mode="keep"))
                     if rule.mode == "drop":
                         _delete_sheet(book, name)
-                        logs.append([target, "、".join(sorted(sources)), name, "不保留", 0, 0, 0, ""])
+                        logs.append([target, name, "不保留", 0, 0, 0, ""])
                         continue
                     if rule.mode == "keep":
-                        logs.append([target, "、".join(sorted(sources)), name, "保留", 0, "原样", 0, ""])
+                        logs.append([target, name, "保留", 0, "原样", 0, ""])
                         continue
                     sheet = book.sheets[name]
                     first_row, first_col, _, _, values = _read_sheet(sheet)
-                    tables = detect_tables(values, rule, first_row=first_row, first_col=first_col)
+                    tables = detect_split_tables(values, rule, first_row=first_row, first_col=first_col)
                     if not tables:
                         raise ValueError(
                             f"Sheet“{name}”设为拆分，但未识别到表头。请改为保留/不保留或配置手动表格规则。"
@@ -226,7 +211,7 @@ def split_workbook(source: str, rules: list[SheetRule], progress=None, cancel_ev
                     if plan.kept_count == 0 and rule.empty_policy == "delete":
                         _delete_sheet(book, name)
                         note = (note + "；" if note else "") + "目标无数据，已删除Sheet"
-                    logs.append([target, "、".join(sorted(sources)), name, "拆分", len(tables),
+                    logs.append([target, name, "拆分", len(tables),
                                  plan.kept_count, plan.removed_count, note])
                 book.save()
             finally:
@@ -247,9 +232,9 @@ def _write_log(app, path: Path, source: Path, logs: list[list[object]]) -> None:
     try:
         sheet = book.sheets[0]
         sheet.name = "拆分日志"
-        headers = ["目标", "映射来源", "Sheet", "模式", "表格数", "保留数据行", "移除数据行", "备注"]
+        headers = ["拆分值", "Sheet", "模式", "表格数", "保留数据行", "移除数据行", "备注"]
         sheet.range("A1").value = [headers] + logs
-        sheet.range("A1:H1").font.bold = True
+        sheet.range("A1:G1").font.bold = True
         sheet.autofit("c")
         book.save(str(path))
     finally:

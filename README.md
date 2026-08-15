@@ -5,13 +5,13 @@
 [![Python](https://img.shields.io/badge/Python-3.10--3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-跨 Windows 11 与 macOS 的本地 Excel 拆分工具。它可按地区、经理、部门、门店或任意“主字段 + 辅助映射”拆分含多个 Sheet、多个表格的工作簿，并通过本机 Excel/WPS 处理完整副本，最大化保留字体、颜色、背景、边框、公式、合并单元格、图片、图表和打印设置。
+跨 Windows 11 与 macOS 的本地 Excel 单列拆分工具。每个 Sheet 只需选择一个拆分列，列中的地区、经理、部门、门店等实际值会直接成为输出文件标识，不需要主字段、辅助字段或对应关系映射。工具通过本机 Excel/WPS 处理完整副本，最大化保留字体、颜色、背景、边框、公式、合并单元格、图片、图表和打印设置。
 
 > [English README](README_EN.md)
 
 ## 适用场景
 
-- 各 Sheet 的表头行数、表头名称和拆分列不同；
+- 各 Sheet 的表头行数和拆分列不同；每个 Sheet 只能选一个拆分列；
 - 一个 Sheet 中纵向存在多张独立表格；
 - 一条记录包含多个负责人，例如 `经理甲/经理乙`，需要同时进入两个目标文件；
 - 某些 Sheet 参与拆分，某些完整保留，某些不输出；
@@ -40,37 +40,27 @@ flowchart LR
 | Office 后端 | Windows：Microsoft Excel，失败后尝试 WPS；macOS：Microsoft Excel for Mac |
 | 文件选择 | 图形界面选择或拖拽 `.xlsx`、`.xlsm`、`.xls` |
 | Sheet 三种模式 | 拆分、保留、不保留 |
-| 通用映射 | 默认读取 `对应关系`；映射 Sheet 名及两列位置可配置 |
-| 无映射模式 | 没有映射表时，直接从主字段发现输出目标 |
+| 单列直拆 | 每个拆分 Sheet 只选择一列，列值直接作为输出目标 |
 | 多表识别 | 自动识别同一 Sheet 内多组表头，也可手动配置多张表 |
 | 重叠关系 | 支持 `/`、`、`、逗号、分号、竖线、`+` 等分隔符 |
 | 空表策略 | 每个 Sheet 可选保留空表或删除 Sheet |
-| 文件名模板 | 支持 `{target}` 与 `{sources}` |
+| 文件名模板 | 支持 `{value}`；例如 `华北.xlsx` |
 | 配置模板 | 规则可导入/导出 JSON，下次复用 |
 | 自动输出 | 源文件旁创建 `拆分结果_时间戳` |
-| 运行日志 | 生成目标、映射来源、Sheet、模式、表格数和行数统计 |
+| 运行日志 | 生成拆分值、Sheet、模式、表格数和行数统计 |
 
 ## 输入规则
 
-默认映射表名为 `对应关系`：
-
-| A 列：目标 | B 列：对应来源 |
-|---|---|
-| 华北一区 | 经理甲 |
-| 华北二区 | 经理乙 |
-| 华东一区 | 经理丙 |
-
-主字段表头默认识别：`地区`、`区域`、`所属地区`、`负责地区`、`大区`。辅助字段默认识别：`地区经理`、`区域经理`、`经理`、`负责人`、`责任人` 等。界面中可改成 `部门`、`门店`、`客户组` 等任意精确表头。
+读取文件后，为每个需要处理的 Sheet 选择：处理方式、唯一拆分列、表头行（可选）和无数据策略。程序直接读取所选列的数据，例如选择 A 列后，`华北`、`华东` 会生成 `华北.xlsx`、`华东.xlsx`。不再读取或要求“对应关系”Sheet。
 
 同一 Sheet 有多张特殊表时，可在手动配置栏填写：
 
 ```text
+拆分列：A
 表头行：1-3;10;20-22
-主列：A;D;B
-辅助列：B;E;-
 ```
 
-分号分隔的三组值分别对应三张表；不使用某列时填 `-`。
+分号分隔的表头范围分别对应三张纵向表，三张表都使用该 Sheet 唯一选择的 A 列拆分。
 可直接复制并修改 [通用 JSON 规则示例](examples/general-template.json)。
 
 ## 使用方式
@@ -100,9 +90,9 @@ macOS 必须安装 Microsoft Excel for Mac；WPS for Mac 不提供本工具所�
 源文件所在目录/
 ├─ 部门整体数据.xlsx
 └─ 拆分结果_20260815_153000/
-   ├─ 华北一区_经理甲.xlsx
-   ├─ 华北二区_经理乙.xlsx
-   ├─ 华东一区_经理丙.xlsx
+   ├─ 华北一区.xlsx
+   ├─ 华北二区.xlsx
+   ├─ 华东一区.xlsx
    └─ 拆分日志.xlsx
 ```
 
@@ -117,7 +107,7 @@ python -m unittest discover -s tests -v
 python -m compileall -q region_split
 ```
 
-当前测试还会直接解析该 `.xlsx`，确认映射目标、两张纵向表、重叠行及删除计划。GitHub Actions 在 Windows 和 macOS、Python 3.11/3.12 上运行测试，并可构建 Windows x64、macOS Intel、macOS Apple Silicon 三种便携包。
+当前测试还会验证单列多表识别、多值重复进入多个输出、旧版规则迁移及删除计划。GitHub Actions 在 Windows 和 macOS、Python 3.11/3.12 上运行测试，并可构建 Windows x64、macOS Intel、macOS Apple Silicon 三种便携包。
 
 ## 限制与安全
 

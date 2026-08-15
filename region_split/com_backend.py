@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from .engine import Mapping, detect_tables as detect_tables_matrix, discover_targets, plan_sheet
+from .engine import Mapping, detect_split_tables, discover_targets, plan_sheet
 from .models import SheetRule, SplitConfig, TableSpec
 from .rules import default_rule_for_sheet, output_label
 
@@ -121,25 +121,15 @@ def read_workbook_info(
         app, office, wb = _open_with_available_office(path, True)
         sheets = [wb.Worksheets.Item(i).Name for i in range(1, wb.Worksheets.Count + 1)]
         config = config or SplitConfig()
-        mapping = Mapping.empty()
-        if config.mapping_sheet in sheets:
-            mapping = _read_mapping(
-                wb.Worksheets.Item(config.mapping_sheet),
-                config.mapping_target_col,
-                config.mapping_source_col,
-            )
         rule_by_name = {item.name: item for item in (rules or [])}
         diagnostics = {}
         discovered: list[str] = []
-        seen_targets: set[str] = set(mapping.targets)
+        seen_targets: set[str] = set()
         for name in sheets:
-            if name == config.mapping_sheet:
-                diagnostics[name] = {"tables": 0, "note": "映射表，默认原样保留"}
-                continue
             rule = rule_by_name.get(name, default_rule_for_sheet(name))
-            first_row, first_col, _, _, values = _read_sheet_matrix(wb.Worksheets.Item(name))
-            tables = detect_tables_matrix(values, rule, first_row=first_row, first_col=first_col)
-            if rule.mode == "split" and not mapping.targets:
+            first_row, first_col, last_row, last_col, values = _read_sheet_matrix(wb.Worksheets.Item(name))
+            tables = detect_split_tables(values, rule, first_row=first_row, first_col=first_col)
+            if rule.mode == "split":
                 for target in discover_targets(values, tables, first_row=first_row, first_col=first_col):
                     if target not in seen_targets:
                         seen_targets.add(target)
@@ -153,23 +143,19 @@ def read_workbook_info(
                         "header_end": t.header_end_row,
                         "data_start": t.first_data_row,
                         "data_end": t.last_data_row,
-                        "primary_col": t.primary_col,
-                        "secondary_col": t.secondary_col,
+                        "split_col": t.primary_col,
                     }
                     for t in tables
                 ],
-                "note": "" if tables else "未自动识别到拆分表头",
+                "first_col": first_col,
+                "last_col": last_col,
+                "note": "" if tables else ("请选择拆分列" if rule.split_column is None else "未识别到表格；可填写表头行"),
             }
-        targets = mapping.targets + discovered
         return {
             "office": office,
             "sheets": sheets,
-            "targets": targets,
-            "regions": targets,
-            "mapping": {
-                target: sorted(mapping.target_to_sources.get(target, set())) for target in mapping.targets
-            },
-            "mapping_sheet_found": config.mapping_sheet in sheets,
+            "targets": discovered,
+            "regions": discovered,
             "diagnostics": diagnostics,
         }
     finally:
@@ -213,12 +199,12 @@ def _read_sheet_matrix(ws) -> tuple[int, int, int, int, list[list[object]]]:
 
 def detect_tables(ws, rule: SheetRule) -> list[TableSpec]:
     first_row, first_col, _, _, values = _read_sheet_matrix(ws)
-    return detect_tables_matrix(values, rule, first_row=first_row, first_col=first_col)
+    return detect_split_tables(values, rule, first_row=first_row, first_col=first_col)
 
 
 def _process_split_sheet(ws, rule: SheetRule, target: str, mapping: Mapping) -> dict:
     first_row, first_col, _, _, values = _read_sheet_matrix(ws)
-    tables = detect_tables_matrix(values, rule, first_row=first_row, first_col=first_col)
+    tables = detect_split_tables(values, rule, first_row=first_row, first_col=first_col)
     if not tables:
         raise ValueError(f"Sheet“{ws.Name}”设为拆分，但未识别到表头。请改为保留/不保留或配置手动表格规则。")
     plan = plan_sheet(
@@ -275,37 +261,30 @@ def split_workbook(
         config = config or SplitConfig(sheets=rules)
         names = [source_wb.Worksheets.Item(i).Name for i in range(1, source_wb.Worksheets.Count + 1)]
         mapping = Mapping.empty()
-        if config.mapping_sheet in names:
-            mapping = _read_mapping(
-                source_wb.Worksheets.Item(config.mapping_sheet),
-                config.mapping_target_col,
-                config.mapping_source_col,
-            )
         rule_by_name = {r.name: r for r in rules}
-        targets = list(mapping.targets)
-        seen_targets = set(targets)
+        targets: list[str] = []
+        seen_targets: set[str] = set()
         for sheet_name in names:
             rule = rule_by_name.get(sheet_name, default_rule_for_sheet(sheet_name))
-            if rule.mode != "split" or sheet_name == config.mapping_sheet:
+            if rule.mode != "split":
                 continue
             first_row, first_col, _, _, values = _read_sheet_matrix(source_wb.Worksheets.Item(sheet_name))
-            tables = detect_tables_matrix(values, rule, first_row=first_row, first_col=first_col)
-            if not mapping.targets:
-                for target in discover_targets(values, tables, first_row=first_row, first_col=first_col):
-                    if target not in seen_targets:
-                        seen_targets.add(target)
-                        targets.append(target)
+            tables = detect_split_tables(values, rule, first_row=first_row, first_col=first_col)
+            for target in discover_targets(values, tables, first_row=first_row, first_col=first_col):
+                if target not in seen_targets:
+                    seen_targets.add(target)
+                    targets.append(target)
         source_wb.Close(False)
         source_wb = None
         if not targets:
-            raise ValueError("没有发现可拆分的目标值。请检查映射表、表头名称或手动表格配置。")
+            raise ValueError("没有发现可拆分值。请为拆分 Sheet 选择一列，并检查该列的数据或表头行。")
 
         total = len(targets)
         extension = source_path.suffix.lower()
         for index, target in enumerate(targets, start=1):
             if cancel_event is not None and cancel_event.is_set():
                 raise SplitCancelled("用户已取消拆分任务。")
-            sources = mapping.target_to_sources.get(target, set())
+            sources: set[str] = set()
             label = output_label(config.output_name_template, target, sources)
             output_path = output_dir / f"{label}{extension}"
             shutil.copyfile(source_path, output_path)
@@ -324,11 +303,11 @@ def split_workbook(
                     rule = rule_by_name.get(sheet_name, SheetRule(sheet_name, mode="keep"))
                     if rule.mode == "drop":
                         _delete_sheet(wb, sheet_name)
-                        logs.append({"目标": target, "映射来源": "、".join(sorted(sources)),
+                        logs.append({"拆分值": target,
                                      "Sheet": sheet_name, "模式": "不保留", "表格数": 0,
                                      "保留数据行": 0, "移除数据行": 0, "备注": ""})
                     elif rule.mode == "keep":
-                        logs.append({"目标": target, "映射来源": "、".join(sorted(sources)),
+                        logs.append({"拆分值": target,
                                      "Sheet": sheet_name, "模式": "保留", "表格数": 0,
                                      "保留数据行": "原样", "移除数据行": 0, "备注": ""})
                     else:
@@ -337,7 +316,7 @@ def split_workbook(
                         if result["kept"] == 0 and rule.empty_policy == "delete":
                             _delete_sheet(wb, sheet_name)
                             note = (note + "；" if note else "") + "目标地区无数据，已删除Sheet"
-                        logs.append({"目标": target, "映射来源": "、".join(sorted(sources)),
+                        logs.append({"拆分值": target,
                                      "Sheet": sheet_name, "模式": "拆分", "表格数": result["tables"],
                                      "保留数据行": result["kept"], "移除数据行": result["removed"],
                                      "备注": note})
@@ -365,7 +344,7 @@ def _write_log(app, path: Path, source: Path, office: str, logs: list[dict], rul
     try:
         ws = wb.Worksheets.Item(1)
         ws.Name = "拆分日志"
-        headers = ["目标", "映射来源", "Sheet", "模式", "表格数", "保留数据行", "移除数据行", "备注"]
+        headers = ["拆分值", "Sheet", "模式", "表格数", "保留数据行", "移除数据行", "备注"]
         ws.Range(ws.Cells(1, 1), ws.Cells(1, len(headers))).Value = tuple(headers)
         for r, item in enumerate(logs, start=2):
             ws.Range(ws.Cells(r, 1), ws.Cells(r, len(headers))).Value = tuple(item[h] for h in headers)
@@ -376,7 +355,8 @@ def _write_log(app, path: Path, source: Path, office: str, logs: list[dict], rul
         meta.Name = "运行信息"
         info = [
             ("源文件", str(source)), ("运行时间", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
-            ("自动化程序", office), ("版本", "2.0.0-alpha.1"),
+            ("自动化程序", office), ("版本", "2.1.0-alpha.1"),
+            ("拆分逻辑", "每个拆分Sheet只使用一个拆分列；列值直接作为输出标识，不使用映射或辅助字段"),
             ("保真策略", "复制整本工作簿后，从下往上删除不匹配数据行；保留行不重建单元格"),
         ]
         for i, row in enumerate(info, start=1):
