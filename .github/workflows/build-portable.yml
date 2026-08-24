@@ -49,9 +49,14 @@ jobs:
       - run: >-
           python -m PyInstaller --noconfirm --clean --windowed
           --name "Excel多Sheet拆分工具"
+          --osx-bundle-identifier "com.zhoudibo.excelmultisheetsplitter"
           --collect-all tkinterdnd2
           --hidden-import appscript
           main.py
+      - name: Add Apple Events permission description and ad-hoc sign
+        run: |
+          /usr/libexec/PlistBuddy -c "Add :NSAppleEventsUsageDescription string 需要控制 Microsoft Excel 以复制工作簿并按列拆分数据。" "dist/Excel多Sheet拆分工具.app/Contents/Info.plist" || true
+          codesign --force --deep --sign - "dist/Excel多Sheet拆分工具.app"
       - name: Run packaged self-test
         run: dist/Excel多Sheet拆分工具.app/Contents/MacOS/Excel多Sheet拆分工具 --self-test
       - run: ditto -c -k --sequesterRsrc --keepParent "dist/Excel多Sheet拆分工具.app" "dist/${{ matrix.artifact }}.zip"

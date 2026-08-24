@@ -86,6 +86,8 @@ chmod +x build_macos.sh
 
 macOS 必须安装 Microsoft Excel for Mac；WPS for Mac 不提供本工具所需的等价自动化能力。
 
+若出现 `-1743`，表示 macOS 自动化权限被拒绝。V2.2.1 会一键打开“隐私与安全性 → 自动化”；新安装包使用固定 Bundle ID `com.zhoudibo.excelmultisheetsplitter`，更新版本后权限识别更稳定。
+
 ## 输出
 
 ```text

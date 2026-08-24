@@ -25,7 +25,7 @@ from .rules import default_rule_for_sheet
 
 
 APP_TITLE = "Excel 多Sheet单列拆分工具"
-APP_VERSION = "2.2.0-alpha.1"
+APP_VERSION = "2.2.1-alpha.1"
 LOG_PATH = Path(tempfile.gettempdir()) / "Excel多Sheet拆分工具.log"
 
 
@@ -383,6 +383,18 @@ class App:
         except Exception:
             pass
         self.status.set(message)
+        if sys.platform == "darwin" and (
+            "-1743" in message or "自动化权限" in message or "macOS 拒绝" in message
+        ):
+            if messagebox.askyesno(
+                "需要授予 Excel 自动化权限",
+                f"{message}\n\n是否现在打开 macOS“隐私与安全性”设置？\n\n详细日志：\n{LOG_PATH}",
+            ):
+                subprocess.run([
+                    "open",
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation",
+                ], check=False)
+            return
         messagebox.showerror(title, f"{message}\n\n详细日志：\n{LOG_PATH}")
 
 

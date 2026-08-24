@@ -1,6 +1,6 @@
 [project]
 name = "excel-region-splitter-windows"
-version = "2.2.0a1"
+version = "2.2.1a1"
 description = "Cross-platform single-column multi-sheet Excel splitter that preserves formatting through native Office automation."
 readme = "README.md"
 requires-python = ">=3.10,<3.13"

@@ -17,6 +17,24 @@ class MacExcelUnavailable(RuntimeError):
     pass
 
 
+class MacExcelPermissionDenied(MacExcelUnavailable):
+    pass
+
+
+def _exception_chain_text(exc: BaseException) -> str:
+    parts = []
+    current: BaseException | None = exc
+    while current is not None and current not in parts:
+        parts.append(current)
+        current = current.__cause__ or current.__context__
+    return " | ".join(f"{type(item).__name__}: {item}" for item in parts)
+
+
+def is_automation_permission_error(exc: BaseException) -> bool:
+    detail = _exception_chain_text(exc).lower()
+    return "-1743" in detail or "declined permission" in detail or "not authorized" in detail
+
+
 def _xlwings():
     try:
         import xlwings as xw
@@ -29,14 +47,27 @@ def _xlwings():
 
 def _new_app():
     xw = _xlwings()
+    excel_paths = (Path("/Applications/Microsoft Excel.app"), Path.home() / "Applications/Microsoft Excel.app")
+    if not any(path.exists() for path in excel_paths):
+        raise MacExcelUnavailable("未找到 Microsoft Excel for Mac。请先安装桌面版 Excel。")
     try:
         app = xw.App(visible=False, add_book=False)
         app.display_alerts = False
         app.screen_updating = False
         return app
     except Exception as exc:
+        if is_automation_permission_error(exc):
+            raise MacExcelPermissionDenied(
+                "Microsoft Excel 已安装，但 macOS 拒绝了自动化权限（错误 -1743）。\n\n"
+                "请打开：系统设置 → 隐私与安全性 → 自动化，找到“Excel多Sheet拆分工具”，"
+                "并开启其下方的 Microsoft Excel。\n\n"
+                "如果列表中没有本工具，请关闭工具，在终端运行：\n"
+                "tccutil reset AppleEvents com.zhoudibo.excelmultisheetsplitter\n"
+                "然后重新打开工具并在系统弹窗中选择“允许”。"
+            ) from exc
         raise MacExcelUnavailable(
-            "无法启动 Microsoft Excel for Mac。请确认已安装 Excel，并在系统设置→隐私与安全性→自动化中授权。"
+            "Microsoft Excel 已安装，但自动化启动失败。请先手动打开并关闭 Excel 后重试；"
+            "若仍失败，请查看详细日志。"
         ) from exc
 
 

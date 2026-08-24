@@ -378,7 +378,7 @@ def _write_log(app, path: Path, source: Path, office: str, logs: list[dict], rul
         meta.Name = "运行信息"
         info = [
             ("源文件", str(source)), ("运行时间", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
-            ("自动化程序", office), ("版本", "2.2.0-alpha.1"),
+            ("自动化程序", office), ("版本", "2.2.1-alpha.1"),
             ("拆分逻辑", "每个拆分Sheet只使用一个拆分列；列值直接作为输出标识，不使用映射或辅助字段"),
             ("保真策略", "复制整本工作簿后，从下往上删除不匹配数据行；保留行不重建单元格"),
         ]
