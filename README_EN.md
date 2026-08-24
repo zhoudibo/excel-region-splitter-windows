@@ -12,6 +12,8 @@ A local desktop tool for Windows 10/11 and macOS that splits complex Excel workb
 - Per-sheet empty-output policy: keep the formatted empty sheet or remove it.
 - Reusable JSON rule templates and a `{value}` filename template.
 - Timestamped output folder and detailed split log.
+- Full preflight for column bounds, table detection, blank split cells, and value coverage across worksheets.
+- Safe tolerance for whitespace, full-width/half-width forms, ASCII case, and numeric text; no unsafe fuzzy merging.
 - Windows uses Microsoft Excel COM and falls back to WPS COM; macOS uses Microsoft Excel for Mac through xlwings/appscript.
 
 ## Formatting strategy

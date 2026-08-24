@@ -6,7 +6,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from .engine import Mapping, detect_split_tables, discover_targets, plan_sheet
+from .engine import (
+    Mapping, analyze_split_sheet, build_workbook_preflight, detect_split_tables,
+    discover_targets, match_key, plan_sheet,
+)
 from .models import SheetRule, SplitConfig, TableSpec
 from .rules import default_rule_for_sheet, output_label
 
@@ -123,16 +126,23 @@ def read_workbook_info(
         config = config or SplitConfig()
         rule_by_name = {item.name: item for item in (rules or [])}
         diagnostics = {}
+        analyses = {}
         discovered: list[str] = []
         seen_targets: set[str] = set()
         for name in sheets:
             rule = rule_by_name.get(name, default_rule_for_sheet(name))
             first_row, first_col, last_row, last_col, values = _read_sheet_matrix(wb.Worksheets.Item(name))
             tables = detect_split_tables(values, rule, first_row=first_row, first_col=first_col)
+            analysis = analyze_split_sheet(
+                values, tables, rule, first_row=first_row, first_col=first_col
+            )
+            analysis["split"] = rule.mode == "split"
+            analyses[name] = analysis
             if rule.mode == "split":
                 for target in discover_targets(values, tables, first_row=first_row, first_col=first_col):
-                    if target not in seen_targets:
-                        seen_targets.add(target)
+                    key = match_key(target)
+                    if key not in seen_targets:
+                        seen_targets.add(key)
                         discovered.append(target)
             diagnostics[name] = {
                 "tables": len(tables),
@@ -150,6 +160,7 @@ def read_workbook_info(
                 "first_col": first_col,
                 "last_col": last_col,
                 "note": "" if tables else ("请选择拆分列" if rule.split_column is None else "未识别到表格；可填写表头行"),
+                "analysis": analysis,
             }
         return {
             "office": office,
@@ -157,6 +168,7 @@ def read_workbook_info(
             "targets": discovered,
             "regions": discovered,
             "diagnostics": diagnostics,
+            "preflight": build_workbook_preflight(analyses),
         }
     finally:
         if wb is not None:
@@ -264,16 +276,27 @@ def split_workbook(
         rule_by_name = {r.name: r for r in rules}
         targets: list[str] = []
         seen_targets: set[str] = set()
+        analyses: dict[str, dict] = {}
         for sheet_name in names:
             rule = rule_by_name.get(sheet_name, default_rule_for_sheet(sheet_name))
             if rule.mode != "split":
+                analyses[sheet_name] = {"split": False, "errors": [], "warnings": [], "targets": []}
                 continue
             first_row, first_col, _, _, values = _read_sheet_matrix(source_wb.Worksheets.Item(sheet_name))
             tables = detect_split_tables(values, rule, first_row=first_row, first_col=first_col)
+            analysis = analyze_split_sheet(
+                values, tables, rule, first_row=first_row, first_col=first_col
+            )
+            analysis["split"] = True
+            analyses[sheet_name] = analysis
             for target in discover_targets(values, tables, first_row=first_row, first_col=first_col):
-                if target not in seen_targets:
-                    seen_targets.add(target)
+                key = match_key(target)
+                if key not in seen_targets:
+                    seen_targets.add(key)
                     targets.append(target)
+        preflight = build_workbook_preflight(analyses)
+        if preflight["errors"]:
+            raise ValueError("拆分预检未通过：\n" + "\n".join(preflight["errors"]))
         source_wb.Close(False)
         source_wb = None
         if not targets:
@@ -355,7 +378,7 @@ def _write_log(app, path: Path, source: Path, office: str, logs: list[dict], rul
         meta.Name = "运行信息"
         info = [
             ("源文件", str(source)), ("运行时间", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
-            ("自动化程序", office), ("版本", "2.1.0-alpha.1"),
+            ("自动化程序", office), ("版本", "2.2.0-alpha.1"),
             ("拆分逻辑", "每个拆分Sheet只使用一个拆分列；列值直接作为输出标识，不使用映射或辅助字段"),
             ("保真策略", "复制整本工作簿后，从下往上删除不匹配数据行；保留行不重建单元格"),
         ]

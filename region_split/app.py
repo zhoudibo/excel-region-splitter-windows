@@ -25,7 +25,7 @@ from .rules import default_rule_for_sheet
 
 
 APP_TITLE = "Excel 多Sheet单列拆分工具"
-APP_VERSION = "2.1.0-alpha.1"
+APP_VERSION = "2.2.0-alpha.1"
 LOG_PATH = Path(tempfile.gettempdir()) / "Excel多Sheet拆分工具.log"
 
 
@@ -217,7 +217,10 @@ class App:
                     f"{item.header_start_row}-{item.header_end_row}" for item in default.manual_tables
                 ))
             diag = info.get("diagnostics", {}).get(name, {})
-            suffix = f" [{diag.get('tables', 0)}表]" if diag.get("tables") else ""
+            analysis = diag.get("analysis", {})
+            suffix = f" [{diag.get('tables', 0)}表/{len(analysis.get('targets', []))}值]" if diag.get("tables") else ""
+            if analysis.get("errors") or analysis.get("warnings"):
+                suffix += " ⚠"
             ttk.Label(self.sheet_frame, text=name + suffix, width=38).grid(row=row_num, column=0, sticky="w", pady=3)
             ttk.Combobox(self.sheet_frame, textvariable=values["mode"], values=("拆分", "保留", "不保留"),
                          width=10, state="readonly").grid(row=row_num, column=1)
@@ -231,8 +234,12 @@ class App:
             self.rows[name] = values
 
         target_count = len(info.get("targets", []))
+        preflight = info.get("preflight", {})
+        warning_count = len(preflight.get("warnings", []))
+        error_count = len(preflight.get("errors", []))
         self.summary.config(
             text=f"已连接 {info['office']}｜{len(info['sheets'])} 个 Sheet｜当前识别 {target_count} 个拆分值"
+                 f"｜预检：{error_count} 项错误，{warning_count} 项提醒"
         )
         self.status.set("请为每个“拆分”Sheet选择唯一拆分列；特殊表格可填写表头行，再刷新结构。")
         self.run_button.config(state="normal")
@@ -276,12 +283,56 @@ class App:
         if not any(rule.mode == "split" for rule in rules):
             if not messagebox.askyesno("确认", "没有 Sheet 设为拆分，仍要生成目标副本吗？"):
                 return
+        config = SplitConfig(
+            output_name_template=self.output_template.get().strip() or "{value}",
+            sheets=rules,
+        )
+        self.run_button.config(state="disabled")
+        self.status.set("正在执行完整预检：检查拆分列、表格、空值和跨 Sheet 覆盖……")
+        threading.Thread(
+            target=self._preflight_worker, args=(rules, config), daemon=True
+        ).start()
+
+    def _preflight_worker(self, rules, config):
+        try:
+            info = read_workbook_info(self.source.get(), rules=rules, config=config)
+            self.root.after(0, lambda: self._after_preflight(info, rules, config))
+        except Exception as exc:
+            detail = traceback.format_exc()
+            self.root.after(0, lambda exc=exc, detail=detail: self._show_error("预检失败", exc, detail))
+
+    def _after_preflight(self, info, rules, config):
+        self.info = info
+        preflight = info.get("preflight", {})
+        errors = preflight.get("errors", [])
+        warnings = preflight.get("warnings", [])
+        if errors:
+            self.run_button.config(state="normal")
+            messagebox.showerror(
+                "预检未通过",
+                "请修正以下问题并点击“读取/刷新结构”：\n\n" + "\n".join(f"• {item}" for item in errors[:15]),
+            )
+            self.status.set(f"预检未通过：{len(errors)} 项错误")
+            return
+        if warnings:
+            text = "\n".join(f"• {item}" for item in warnings[:12])
+            if len(warnings) > 12:
+                text += f"\n• 另有 {len(warnings) - 12} 项提醒，请查看拆分日志。"
+            if not messagebox.askyesno(
+                "预检提醒",
+                text + "\n\n这些情况可由无数据策略和安全归一机制处理。是否继续拆分？",
+            ):
+                self.run_button.config(state="normal")
+                self.status.set("用户根据预检提醒取消了拆分")
+                return
+        self._begin_run(rules, config)
+
+    def _begin_run(self, rules, config):
         self.cancel_event.clear()
         self.run_button.config(state="disabled")
         self.cancel_button.config(state="normal")
         self.progress["value"] = 0
         self.status.set("正在拆分，请勿打开输出文件……")
-        config = self._config()
         threading.Thread(target=self._run_worker, args=(rules, config), daemon=True).start()
 
     def cancel(self):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 
@@ -14,10 +15,15 @@ STRUCTURAL_LABELS = {"总计", "合计", "小计", "说明", "备注", "汇总",
 def normalize(value: object) -> str:
     if value is None:
         return ""
-    text = str(value).strip()
+    text = unicodedata.normalize("NFKC", str(value)).strip()
     if text.endswith(".0") and text[:-2].isdigit():
         text = text[:-2]
     return re.sub(r"\s+", "", text)
+
+
+def match_key(value: object) -> str:
+    """Canonical comparison key used by the safe tolerance layer."""
+    return normalize(value).casefold()
 
 
 def tokenize(value: object, separators: re.Pattern[str] = TOKEN_SPLIT_RE) -> set[str]:
@@ -243,6 +249,11 @@ def detect_split_tables(
 
     tables: list[TableSpec] = []
     for band_start, band_end in bands:
+        used_cols = sorted({
+            col
+            for row_num in range(band_start, band_end + 1)
+            for col in populated_columns(row_num)
+        })
         header_row: int | None = None
         for row_num in range(band_start, band_end):
             selected = normalize(_value(matrix, row_num, split_col, first_row, first_col))
@@ -250,16 +261,11 @@ def detect_split_tables(
                 normalize(_value(matrix, later, split_col, first_row, first_col))
                 for later in range(row_num + 1, band_end + 1)
             )
-            if selected and len(populated_columns(row_num)) >= 2 and later_has_value:
+            if selected and (len(populated_columns(row_num)) >= 2 or len(used_cols) == 1) and later_has_value:
                 header_row = row_num
                 break
         if header_row is None:
             continue
-        used_cols = sorted({
-            col
-            for row_num in range(band_start, band_end + 1)
-            for col in populated_columns(row_num)
-        })
         if not used_cols:
             continue
         tables.append(TableSpec(
@@ -285,10 +291,23 @@ def match_row(
     unknown_policy: str = "keep",
 ) -> MatchState:
     target = normalize(target)
+    target_key = match_key(target)
     direct_tokens = tokenize(primary_value)
     source_tokens = tokenize(secondary_value)
     if (direct_tokens or source_tokens) and (direct_tokens | source_tokens) <= STRUCTURAL_LABELS:
         return MatchState.STRUCTURAL
+    # V3 direct split mode compares canonical keys while retaining the first
+    # source spelling for filenames.  This safely tolerates whitespace,
+    # full-width characters, ASCII case and numeric text such as 123/123.0.
+    if not mapping.targets and not mapping.source_to_targets:
+        direct_keys = {match_key(item) for item in direct_tokens}
+        source_keys = {match_key(item) for item in source_tokens}
+        if target_key in direct_keys or target_key in source_keys:
+            return MatchState.MATCH
+        if direct_keys or source_keys:
+            return MatchState.NOT_MATCH
+        return MatchState.STRUCTURAL
+
     known_targets = set(mapping.targets)
     known_sources = set(mapping.source_to_targets)
 
@@ -384,7 +403,109 @@ def discover_targets(
             continue
         for row_num in range(table.first_data_row, table.last_data_row + 1):
             for token in tokenize(_value(matrix, row_num, discovery_col, first_row, first_col)):
-                if token and token not in STRUCTURAL_LABELS and token not in seen:
-                    seen.add(token)
+                key = match_key(token)
+                if token and token not in STRUCTURAL_LABELS and key not in seen:
+                    seen.add(key)
                     targets.append(token)
     return targets
+
+
+def analyze_split_sheet(
+    matrix: Sequence[Sequence[object]],
+    tables: Sequence[TableSpec],
+    rule: SheetRule,
+    *,
+    first_row: int = 1,
+    first_col: int = 1,
+) -> dict:
+    """Return backend-independent preflight facts for one worksheet."""
+    last_col = first_col + max((len(row) for row in matrix), default=0) - 1
+    errors: list[str] = []
+    warnings: list[str] = []
+    if rule.mode != "split":
+        return {"errors": [], "warnings": [], "targets": [], "data_rows": 0, "blank_rows": 0}
+    if rule.split_column is None:
+        errors.append(f"Sheet“{rule.name}”未选择拆分列。")
+    elif rule.split_column < first_col or rule.split_column > last_col:
+        errors.append(
+            f"Sheet“{rule.name}”选择的第{rule.split_column}列超出已用范围 {first_col}-{last_col}。"
+        )
+    if not tables:
+        errors.append(f"Sheet“{rule.name}”未识别到可拆分表格，请检查拆分列或填写表头行。")
+
+    targets = discover_targets(matrix, tables, first_row=first_row, first_col=first_col)
+    if tables and not targets:
+        errors.append(f"Sheet“{rule.name}”的拆分列没有发现有效拆分值。")
+
+    data_rows: set[int] = set()
+    blank_rows: set[int] = set()
+    variants: dict[str, set[str]] = {}
+    for table in tables:
+        split_col = table.primary_col
+        if split_col is None:
+            continue
+        for row_num in range(table.first_data_row, table.last_data_row + 1):
+            row_has_content = any(
+                normalize(_value(matrix, row_num, col, first_row, first_col))
+                for col in range(table.first_col, table.last_col + 1)
+            )
+            if not row_has_content:
+                continue
+            data_rows.add(row_num)
+            raw = _value(matrix, row_num, split_col, first_row, first_col)
+            tokens = tokenize(raw)
+            if not tokens:
+                blank_rows.add(row_num)
+            for token in tokens:
+                variants.setdefault(match_key(token), set()).add(str(token).strip())
+
+    if blank_rows:
+        ratio = len(blank_rows) / max(1, len(data_rows))
+        warnings.append(
+            f"Sheet“{rule.name}”有 {len(blank_rows)} 行拆分列为空"
+            f"（约 {ratio:.0%}），这些行将作为结构/说明行保留。"
+        )
+    merged_variants = [sorted(items) for items in variants.values() if len(items) > 1]
+    if merged_variants:
+        examples = "；".join(" / ".join(items[:3]) for items in merged_variants[:5])
+        warnings.append(f"Sheet“{rule.name}”发现可安全归一的写法差异，已按同一值处理：{examples}")
+    return {
+        "errors": errors,
+        "warnings": warnings,
+        "targets": targets,
+        "data_rows": len(data_rows),
+        "blank_rows": len(blank_rows),
+        "tables": len(tables),
+    }
+
+
+def build_workbook_preflight(sheet_analyses: dict[str, dict]) -> dict:
+    errors: list[str] = []
+    warnings: list[str] = []
+    split_names = [name for name, item in sheet_analyses.items() if item.get("split")]
+    coverage: dict[str, dict] = {}
+    for name, item in sheet_analyses.items():
+        errors.extend(item.get("errors", []))
+        warnings.extend(item.get("warnings", []))
+        if not item.get("split"):
+            continue
+        for target in item.get("targets", []):
+            key = match_key(target)
+            entry = coverage.setdefault(key, {"value": target, "sheets": []})
+            if name not in entry["sheets"]:
+                entry["sheets"].append(name)
+    incomplete = [item for item in coverage.values() if len(item["sheets"]) < len(split_names)]
+    if len(split_names) > 1 and incomplete:
+        examples = "；".join(
+            f"{item['value']}→{','.join(item['sheets'])}" for item in incomplete[:8]
+        )
+        warnings.append(
+            f"有 {len(incomplete)} 个拆分值不能覆盖全部拆分 Sheet；缺失的 Sheet 将按各自“无数据”策略处理。"
+            f"示例：{examples}"
+        )
+    return {
+        "errors": errors,
+        "warnings": warnings,
+        "coverage": list(coverage.values()),
+        "split_sheets": split_names,
+    }

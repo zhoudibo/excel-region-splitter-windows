@@ -5,7 +5,10 @@ from datetime import datetime
 from pathlib import Path
 
 from .com_backend import SplitCancelled
-from .engine import Mapping, detect_split_tables, discover_targets, plan_sheet
+from .engine import (
+    Mapping, analyze_split_sheet, build_workbook_preflight, detect_split_tables,
+    discover_targets, match_key, plan_sheet,
+)
 from .models import SheetRule, SplitConfig
 from .rules import default_rule_for_sheet, output_label
 
@@ -103,15 +106,21 @@ def read_workbook_info(
         config = config or SplitConfig()
         names = [sheet.name for sheet in book.sheets]
         rule_by_name = {item.name: item for item in (rules or [])}
-        diagnostics, discovered, seen = {}, [], set()
+        diagnostics, discovered, seen, analyses = {}, [], set(), {}
         for name in names:
             rule = rule_by_name.get(name, default_rule_for_sheet(name))
             first_row, first_col, _, last_col, values = _read_sheet(book.sheets[name])
             tables = detect_split_tables(values, rule, first_row=first_row, first_col=first_col)
+            analysis = analyze_split_sheet(
+                values, tables, rule, first_row=first_row, first_col=first_col
+            )
+            analysis["split"] = rule.mode == "split"
+            analyses[name] = analysis
             if rule.mode == "split":
                 for target in discover_targets(values, tables, first_row=first_row, first_col=first_col):
-                    if target not in seen:
-                        seen.add(target)
+                    key = match_key(target)
+                    if key not in seen:
+                        seen.add(key)
                         discovered.append(target)
             diagnostics[name] = {
                 "tables": len(tables),
@@ -129,6 +138,7 @@ def read_workbook_info(
                 "first_col": first_col,
                 "last_col": last_col,
                 "note": "" if tables else ("请选择拆分列" if rule.split_column is None else "未识别到表格；可填写表头行"),
+                "analysis": analysis,
             }
         return {
             "office": "Microsoft Excel for Mac",
@@ -136,6 +146,7 @@ def read_workbook_info(
             "targets": discovered,
             "regions": discovered,
             "diagnostics": diagnostics,
+            "preflight": build_workbook_preflight(analyses),
         }
     finally:
         if book is not None:
@@ -157,17 +168,27 @@ def split_workbook(source: str, rules: list[SheetRule], progress=None, cancel_ev
         names = [sheet.name for sheet in source_book.sheets]
         mapping = Mapping.empty()
         rule_by_name = {item.name: item for item in rules}
-        targets, seen = [], set()
+        targets, seen, analyses = [], set(), {}
         for name in names:
             rule = rule_by_name.get(name, default_rule_for_sheet(name))
             if rule.mode != "split":
+                analyses[name] = {"split": False, "errors": [], "warnings": [], "targets": []}
                 continue
             first_row, first_col, _, _, values = _read_sheet(source_book.sheets[name])
             tables = detect_split_tables(values, rule, first_row=first_row, first_col=first_col)
+            analysis = analyze_split_sheet(
+                values, tables, rule, first_row=first_row, first_col=first_col
+            )
+            analysis["split"] = True
+            analyses[name] = analysis
             for target in discover_targets(values, tables, first_row=first_row, first_col=first_col):
-                if target not in seen:
-                    seen.add(target)
+                key = match_key(target)
+                if key not in seen:
+                    seen.add(key)
                     targets.append(target)
+        preflight = build_workbook_preflight(analyses)
+        if preflight["errors"]:
+            raise ValueError("拆分预检未通过：\n" + "\n".join(preflight["errors"]))
         source_book.close()
         source_book = None
         if not targets:

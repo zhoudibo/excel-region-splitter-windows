@@ -4,7 +4,8 @@ from pathlib import Path
 
 from region_split.config import load_config, save_config
 from region_split.engine import (
-    Mapping, detect_split_tables, detect_tables, discover_targets, match_row, plan_sheet,
+    Mapping, analyze_split_sheet, build_workbook_preflight, detect_split_tables,
+    detect_tables, discover_targets, match_row, normalize, plan_sheet,
 )
 from region_split.models import ManualTableRule, MatchState, SheetRule, SplitConfig
 
@@ -174,6 +175,37 @@ class EngineTests(unittest.TestCase):
         table = detect_split_tables(matrix, rule)[0]
         self.assertEqual((table.header_start_row, table.header_end_row, table.primary_col), (1, 3, 1))
         self.assertEqual(discover_targets(matrix, [table]), ["一店", "二店"])
+
+    def test_safe_tolerance_fullwidth_spaces_case_and_numeric_text(self):
+        self.assertEqual(normalize(" Ａ  B "), "AB")
+        self.assertEqual(match_row("North", None, "north", Mapping.empty()), MatchState.MATCH)
+        self.assertEqual(match_row(123.0, None, "123", Mapping.empty()), MatchState.MATCH)
+
+    def test_preflight_reports_blank_values_and_cross_sheet_coverage(self):
+        matrix_a = [["地区", "金额"], ["华北", 1], [None, "说明"], ["华南", 2]]
+        matrix_b = [["地区", "金额"], ["华北", 3], ["华东", 4]]
+        rule_a = SheetRule("A表", split_column=1)
+        rule_b = SheetRule("B表", split_column=1)
+        analysis_a = analyze_split_sheet(matrix_a, detect_split_tables(matrix_a, rule_a), rule_a)
+        analysis_b = analyze_split_sheet(matrix_b, detect_split_tables(matrix_b, rule_b), rule_b)
+        analysis_a["split"] = analysis_b["split"] = True
+        report = build_workbook_preflight({"A表": analysis_a, "B表": analysis_b})
+        self.assertFalse(report["errors"])
+        self.assertTrue(any("拆分列为空" in item for item in report["warnings"]))
+        self.assertTrue(any("不能覆盖全部" in item for item in report["warnings"]))
+
+    def test_preflight_rejects_column_outside_used_range(self):
+        matrix = [["地区", "金额"], ["华北", 1]]
+        rule = SheetRule("错误列", split_column=5)
+        analysis = analyze_split_sheet(matrix, detect_split_tables(matrix, rule), rule)
+        self.assertTrue(any("超出已用范围" in item for item in analysis["errors"]))
+
+    def test_single_column_only_table_is_supported(self):
+        matrix = [["门店"], ["一店"], ["二店"]]
+        rule = SheetRule("单列表", split_column=1)
+        tables = detect_split_tables(matrix, rule)
+        self.assertEqual(len(tables), 1)
+        self.assertEqual(discover_targets(matrix, tables), ["一店", "二店"])
 
 
 if __name__ == "__main__":
