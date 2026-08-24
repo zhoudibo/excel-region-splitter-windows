@@ -2,31 +2,26 @@ from __future__ import annotations
 
 import os
 import shutil
-import time
-from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from .rules import (
-    MANAGER_HEADERS,
-    REGION_HEADERS,
-    Mapping,
-    SheetRule,
-    TableSpec,
-    cell_matches_target,
-    default_rule_for_sheet,
-    header_alias_rank,
-    normalize,
-    safe_filename,
-    unique_output_label,
+from .engine import (
+    Mapping, analyze_split_sheet, build_workbook_preflight, detect_split_tables,
+    discover_targets, match_key, plan_sheet,
 )
+from .models import SheetRule, SplitConfig, TableSpec
+from .rules import default_rule_for_sheet, output_label
 
 
 Progress = Callable[[str, int, int], None]
 
 
 class OfficeUnavailable(RuntimeError):
+    pass
+
+
+class SplitCancelled(RuntimeError):
     pass
 
 
@@ -90,10 +85,22 @@ def _open_with_available_office(path: str | Path, read_only: bool):
                     app.Quit()
                 except Exception:
                     pass
+            _co_uninitialize()
     raise OfficeUnavailable(
         "Microsoft Excel 和 WPS 表格均无法打开该文件。请先在桌面软件中手动打开并关闭一次，"
         "确认文件未受保护、未被占用。\n" + "\n".join(errors)
     )
+
+
+def _co_uninitialize() -> None:
+    if os.name != "nt":
+        return
+    try:
+        import pythoncom
+
+        pythoncom.CoUninitialize()
+    except Exception:
+        pass
 
 
 def _matrix(value, rows: int, cols: int) -> list[list[object]]:
@@ -107,51 +114,77 @@ def _matrix(value, rows: int, cols: int) -> list[list[object]]:
     return [list(r) for r in value]
 
 
-def read_workbook_info(path: str) -> dict:
+def read_workbook_info(
+    path: str,
+    rules: list[SheetRule] | None = None,
+    config: SplitConfig | None = None,
+) -> dict:
     app = wb = None
     try:
         app, office, wb = _open_with_available_office(path, True)
         sheets = [wb.Worksheets.Item(i).Name for i in range(1, wb.Worksheets.Count + 1)]
-        if "对应关系" not in sheets:
-            raise ValueError("工作簿中未找到“对应关系”Sheet。")
-        mapping = _read_mapping(wb.Worksheets.Item("对应关系"))
-        if not mapping.regions:
-            raise ValueError("“对应关系”Sheet 未读取到有效地区。默认要求 A 列地区、B 列经理。")
+        config = config or SplitConfig()
+        rule_by_name = {item.name: item for item in (rules or [])}
         diagnostics = {}
+        analyses = {}
+        discovered: list[str] = []
+        seen_targets: set[str] = set()
         for name in sheets:
-            if name == "对应关系":
-                diagnostics[name] = {"tables": 0, "note": "映射表，默认原样保留"}
-                continue
-            rule = default_rule_for_sheet(name)
-            tables = detect_tables(wb.Worksheets.Item(name), rule)
+            rule = rule_by_name.get(name, default_rule_for_sheet(name))
+            first_row, first_col, last_row, last_col, values = _read_sheet_matrix(wb.Worksheets.Item(name))
+            tables = detect_split_tables(values, rule, first_row=first_row, first_col=first_col)
+            analysis = analyze_split_sheet(
+                values, tables, rule, first_row=first_row, first_col=first_col
+            )
+            analysis["split"] = rule.mode == "split"
+            analyses[name] = analysis
+            if rule.mode == "split":
+                for target in discover_targets(values, tables, first_row=first_row, first_col=first_col):
+                    key = match_key(target)
+                    if key not in seen_targets:
+                        seen_targets.add(key)
+                        discovered.append(target)
             diagnostics[name] = {
                 "tables": len(tables),
                 "headers": [t.header_row for t in tables],
-                "note": "" if tables else "未自动识别到拆分表头",
+                "table_specs": [
+                    {
+                        "header_start": t.header_start_row,
+                        "header_end": t.header_end_row,
+                        "data_start": t.first_data_row,
+                        "data_end": t.last_data_row,
+                        "split_col": t.primary_col,
+                    }
+                    for t in tables
+                ],
+                "first_col": first_col,
+                "last_col": last_col,
+                "note": "" if tables else ("请选择拆分列" if rule.split_column is None else "未识别到表格；可填写表头行"),
+                "analysis": analysis,
             }
         return {
             "office": office,
             "sheets": sheets,
-            "regions": mapping.regions,
-            "mapping": {
-                r: sorted(mapping.region_to_managers.get(r, set())) for r in mapping.regions
-            },
+            "targets": discovered,
+            "regions": discovered,
             "diagnostics": diagnostics,
+            "preflight": build_workbook_preflight(analyses),
         }
     finally:
         if wb is not None:
             wb.Close(False)
         if app is not None:
             app.Quit()
+        _co_uninitialize()
 
 
-def _read_mapping(ws) -> Mapping:
+def _read_mapping(ws, target_col: int = 1, source_col: int = 2) -> Mapping:
     used = ws.UsedRange
     first_row = int(used.Row)
     last_row = first_row + int(used.Rows.Count) - 1
     rows = []
     for r in range(first_row, last_row + 1):
-        rows.append((ws.Cells(r, 1).Value, ws.Cells(r, 2).Value))
+        rows.append((ws.Cells(r, target_col).Value, ws.Cells(r, source_col).Value))
     return Mapping.from_rows(rows)
 
 
@@ -165,101 +198,48 @@ def _used_bounds(ws) -> tuple[int, int, int, int]:
     )
 
 
-def detect_tables(ws, rule: SheetRule) -> list[TableSpec]:
+def _read_sheet_matrix(ws) -> tuple[int, int, int, int, list[list[object]]]:
     first_row, first_col, last_row, last_col = _used_bounds(ws)
     row_count, col_count = last_row - first_row + 1, last_col - first_col + 1
-    values = _matrix(ws.Range(ws.Cells(first_row, first_col), ws.Cells(last_row, last_col)).Value,
-                     row_count, col_count)
-    header_hits: dict[int, dict[str, list[tuple[int, int]]]] = {}
-    for rr, row in enumerate(values, start=first_row):
-        for cc, value in enumerate(row, start=first_col):
-            region_rank = header_alias_rank(value, rule.region_headers)
-            manager_rank = header_alias_rank(value, rule.manager_headers)
-            if region_rank is not None:
-                header_hits.setdefault(rr, {"region": [], "manager": []})["region"].append((region_rank, cc))
-            if manager_rank is not None:
-                header_hits.setdefault(rr, {"region": [], "manager": []})["manager"].append((manager_rank, cc))
+    values = _matrix(
+        ws.Range(ws.Cells(first_row, first_col), ws.Cells(last_row, last_col)).Value,
+        row_count,
+        col_count,
+    )
+    return first_row, first_col, last_row, last_col, values
 
-    tables: list[TableSpec] = []
-    hit_rows = sorted(header_hits)
-    for i, header_row in enumerate(hit_rows):
-        hits = header_hits[header_row]
-        # Prefer the semantic "地区" column over an earlier physical "大区" column.
-        region_col = min(hits["region"])[1] if hits["region"] else None
-        manager_col = min(hits["manager"])[1] if hits["manager"] else None
-        if rule.detection == "region" and not region_col:
-            continue
-        if rule.detection == "manager" and not manager_col:
-            continue
-        if rule.detection == "both" and not (region_col and manager_col):
-            continue
-        if not region_col and not manager_col:
-            continue
 
-        # A following recognized header row closes a vertically stacked table.
-        next_header = next((r for r in hit_rows[i + 1:] if r > header_row), last_row + 1)
-        end = min(last_row, next_header - 1)
-        key_cols = [c for c in (region_col, manager_col) if c]
-        blank_run = 0
-        last_content = header_row
-        for r in range(header_row + 1, end + 1):
-            has_any = any(normalize(ws.Cells(r, c).Value) for c in key_cols)
-            if has_any:
-                blank_run = 0
-                last_content = r
-            else:
-                blank_run += 1
-                # Three blank key rows normally mark the end but keep structural spacing.
-                if blank_run >= 3:
-                    end = max(last_content, r - blank_run)
-                    break
-        if end >= header_row + 1:
-            tables.append(TableSpec(header_row, header_row + 1, end, first_col, last_col,
-                                    region_col, manager_col))
-    return tables
+def detect_tables(ws, rule: SheetRule) -> list[TableSpec]:
+    first_row, first_col, _, _, values = _read_sheet_matrix(ws)
+    return detect_split_tables(values, rule, first_row=first_row, first_col=first_col)
 
 
 def _process_split_sheet(ws, rule: SheetRule, target: str, mapping: Mapping) -> dict:
-    tables = detect_tables(ws, rule)
+    first_row, first_col, _, _, values = _read_sheet_matrix(ws)
+    tables = detect_split_tables(values, rule, first_row=first_row, first_col=first_col)
     if not tables:
-        return {"tables": 0, "kept": 0, "removed": 0, "warning": "未识别到地区/经理表头"}
-    kept = removed = 0
-    row_outcomes: dict[int, set[bool]] = {}
-    row_ranges: dict[int, tuple[int, int]] = {}
-    for table in tables:
-        for row in range(table.first_data_row, table.last_data_row + 1):
-            region_value = ws.Cells(row, table.region_col).Value if table.region_col else None
-            manager_value = ws.Cells(row, table.manager_col).Value if table.manager_col else None
-            verdict = cell_matches_target(region_value, manager_value, target, mapping)
-            if verdict is True:
-                kept += 1
-                row_outcomes.setdefault(row, set()).add(True)
-            elif verdict is False:
-                row_outcomes.setdefault(row, set()).add(False)
-                if row in row_ranges:
-                    old_first, old_last = row_ranges[row]
-                    row_ranges[row] = (min(old_first, table.first_col), max(old_last, table.last_col))
-                else:
-                    row_ranges[row] = (table.first_col, table.last_col)
-
-    # Delete bottom-up so earlier table coordinates remain valid while processing.
-    # A physical row shared by horizontal tables is not deleted if any table matched it.
-    filtered_rows = sorted(
-        (row for row, outcomes in row_outcomes.items() if False in outcomes and True not in outcomes),
-        reverse=True,
+        raise ValueError(f"Sheet“{ws.Name}”设为拆分，但未识别到表头。请改为保留/不保留或配置手动表格规则。")
+    plan = plan_sheet(
+        ws.Name,
+        values,
+        tables,
+        target,
+        mapping,
+        rule,
+        first_row=first_row,
+        first_col=first_col,
     )
-    for row in filtered_rows:
-        if rule.remove_filtered_rows:
-            ws.Rows(row).EntireRow.Delete()
-        else:
-            first_col, last_col = row_ranges[row]
-            ws.Range(ws.Cells(row, first_col), ws.Cells(row, last_col)).ClearContents()
-        removed += 1
+    for row in sorted(plan.removed_rows, reverse=True):
+        ws.Rows(row).EntireRow.Delete()
+    for item in sorted(plan.clear_ranges, key=lambda value: value.row, reverse=True):
+        ws.Range(ws.Cells(item.row, item.first_col), ws.Cells(item.row, item.last_col)).ClearContents()
     return {
         "tables": len(tables),
-        "kept": kept,
-        "removed": removed,
-        "warning": "" if rule.remove_filtered_rows else "不匹配行已清空但未删除",
+        "kept": plan.kept_count,
+        "removed": plan.removed_count or len(plan.clear_ranges),
+        "warning": "；".join(plan.warnings) if plan.warnings else (
+            "" if rule.remove_filtered_rows else "不匹配行已清空但未删除"
+        ),
     }
 
 
@@ -276,6 +256,8 @@ def split_workbook(
     source: str,
     rules: list[SheetRule],
     progress: Progress | None = None,
+    cancel_event=None,
+    config: SplitConfig | None = None,
 ) -> Path:
     source_path = Path(source).resolve()
     if not source_path.exists():
@@ -288,21 +270,45 @@ def split_workbook(
     logs: list[dict] = []
     try:
         app, office, source_wb = _open_with_available_office(source_path, True)
+        config = config or SplitConfig(sheets=rules)
         names = [source_wb.Worksheets.Item(i).Name for i in range(1, source_wb.Worksheets.Count + 1)]
-        if "对应关系" not in names:
-            raise ValueError("工作簿中未找到“对应关系”Sheet。")
-        mapping = _read_mapping(source_wb.Worksheets.Item("对应关系"))
+        mapping = Mapping.empty()
+        rule_by_name = {r.name: r for r in rules}
+        targets: list[str] = []
+        seen_targets: set[str] = set()
+        analyses: dict[str, dict] = {}
+        for sheet_name in names:
+            rule = rule_by_name.get(sheet_name, default_rule_for_sheet(sheet_name))
+            if rule.mode != "split":
+                analyses[sheet_name] = {"split": False, "errors": [], "warnings": [], "targets": []}
+                continue
+            first_row, first_col, _, _, values = _read_sheet_matrix(source_wb.Worksheets.Item(sheet_name))
+            tables = detect_split_tables(values, rule, first_row=first_row, first_col=first_col)
+            analysis = analyze_split_sheet(
+                values, tables, rule, first_row=first_row, first_col=first_col
+            )
+            analysis["split"] = True
+            analyses[sheet_name] = analysis
+            for target in discover_targets(values, tables, first_row=first_row, first_col=first_col):
+                key = match_key(target)
+                if key not in seen_targets:
+                    seen_targets.add(key)
+                    targets.append(target)
+        preflight = build_workbook_preflight(analyses)
+        if preflight["errors"]:
+            raise ValueError("拆分预检未通过：\n" + "\n".join(preflight["errors"]))
         source_wb.Close(False)
         source_wb = None
-        if not mapping.regions:
-            raise ValueError("对应关系中没有有效地区/经理映射。")
+        if not targets:
+            raise ValueError("没有发现可拆分值。请为拆分 Sheet 选择一列，并检查该列的数据或表头行。")
 
-        rule_by_name = {r.name: r for r in rules}
-        total = len(mapping.regions)
+        total = len(targets)
         extension = source_path.suffix.lower()
-        for index, region in enumerate(mapping.regions, start=1):
-            managers = mapping.region_to_managers.get(region, set())
-            label = unique_output_label(region, managers)
+        for index, target in enumerate(targets, start=1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise SplitCancelled("用户已取消拆分任务。")
+            sources: set[str] = set()
+            label = output_label(config.output_name_template, target, sources)
             output_path = output_dir / f"{label}{extension}"
             shutil.copyfile(source_path, output_path)
             try:
@@ -315,23 +321,25 @@ def split_workbook(
             try:
                 sheet_names = [wb.Worksheets.Item(i).Name for i in range(1, wb.Worksheets.Count + 1)]
                 for sheet_name in reversed(sheet_names):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise SplitCancelled("用户已取消拆分任务。")
                     rule = rule_by_name.get(sheet_name, SheetRule(sheet_name, mode="keep"))
                     if rule.mode == "drop":
                         _delete_sheet(wb, sheet_name)
-                        logs.append({"地区": region, "经理": "、".join(sorted(managers)),
+                        logs.append({"拆分值": target,
                                      "Sheet": sheet_name, "模式": "不保留", "表格数": 0,
                                      "保留数据行": 0, "移除数据行": 0, "备注": ""})
                     elif rule.mode == "keep":
-                        logs.append({"地区": region, "经理": "、".join(sorted(managers)),
+                        logs.append({"拆分值": target,
                                      "Sheet": sheet_name, "模式": "保留", "表格数": 0,
                                      "保留数据行": "原样", "移除数据行": 0, "备注": ""})
                     else:
-                        result = _process_split_sheet(wb.Worksheets.Item(sheet_name), rule, region, mapping)
+                        result = _process_split_sheet(wb.Worksheets.Item(sheet_name), rule, target, mapping)
                         note = result["warning"]
                         if result["kept"] == 0 and rule.empty_policy == "delete":
                             _delete_sheet(wb, sheet_name)
                             note = (note + "；" if note else "") + "目标地区无数据，已删除Sheet"
-                        logs.append({"地区": region, "经理": "、".join(sorted(managers)),
+                        logs.append({"拆分值": target,
                                      "Sheet": sheet_name, "模式": "拆分", "表格数": result["tables"],
                                      "保留数据行": result["kept"], "移除数据行": result["removed"],
                                      "备注": note})
@@ -351,6 +359,7 @@ def split_workbook(
             source_wb.Close(False)
         if app is not None:
             app.Quit()
+        _co_uninitialize()
 
 
 def _write_log(app, path: Path, source: Path, office: str, logs: list[dict], rules: list[SheetRule]) -> None:
@@ -358,7 +367,7 @@ def _write_log(app, path: Path, source: Path, office: str, logs: list[dict], rul
     try:
         ws = wb.Worksheets.Item(1)
         ws.Name = "拆分日志"
-        headers = ["地区", "经理", "Sheet", "模式", "表格数", "保留数据行", "移除数据行", "备注"]
+        headers = ["拆分值", "Sheet", "模式", "表格数", "保留数据行", "移除数据行", "备注"]
         ws.Range(ws.Cells(1, 1), ws.Cells(1, len(headers))).Value = tuple(headers)
         for r, item in enumerate(logs, start=2):
             ws.Range(ws.Cells(r, 1), ws.Cells(r, len(headers))).Value = tuple(item[h] for h in headers)
@@ -369,7 +378,8 @@ def _write_log(app, path: Path, source: Path, office: str, logs: list[dict], rul
         meta.Name = "运行信息"
         info = [
             ("源文件", str(source)), ("运行时间", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
-            ("自动化程序", office), ("版本", "1.0.3"),
+            ("自动化程序", office), ("版本", "2.2.1-alpha.1"),
+            ("拆分逻辑", "每个拆分Sheet只使用一个拆分列；列值直接作为输出标识，不使用映射或辅助字段"),
             ("保真策略", "复制整本工作簿后，从下往上删除不匹配数据行；保留行不重建单元格"),
         ]
         for i, row in enumerate(info, start=1):

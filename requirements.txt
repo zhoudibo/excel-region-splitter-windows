@@ -1,4 +1,5 @@
 pywin32>=306; platform_system == "Windows"
 tkinterdnd2>=0.4.2
 pyinstaller>=6.3
-
+xlwings>=0.33; platform_system == "Darwin"
+appscript>=1.3; platform_system == "Darwin"

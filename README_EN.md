@@ -1,43 +1,46 @@
-# Excel Region Splitter for Windows
+# Cross-platform Excel Multi-Sheet Splitter
 
-Excel Region Splitter is an open-source Windows desktop tool that splits multi-sheet Excel workbooks by region, manager, or a region-manager mapping while preserving the original workbook formatting and embedded objects as closely as possible.
+A local desktop tool for Windows 10/11 and macOS that splits complex Excel workbooks by one selected column per worksheet. Values in that column become output identifiers directly, with no primary field, auxiliary field, or mapping sheet required. It copies the complete workbook and lets desktop Excel/WPS delete non-matching rows, preserving existing cells and workbook objects instead of rebuilding them.
 
-Unlike tools that rebuild spreadsheets cell by cell, this project copies the complete workbook and automates Microsoft Excel or WPS Spreadsheet through Windows COM. It then removes non-matching data rows from each copy.
+## Highlights
 
-## Features
-
-- Desktop GUI with file picker and drag-and-drop.
-- Reads region-manager mappings from a `对应关系` worksheet.
+- File picker and drag-and-drop for `.xlsx`, `.xlsm`, and `.xls`.
 - Per-sheet modes: Split, Keep, or Exclude.
-- Detects multiple tables inside one worksheet.
-- Supports overlapping managers such as `Manager A/Manager B`.
-- Deletes filtered rows bottom-up to avoid blank output rows.
-- Keeps or removes empty worksheets by configuration.
-- Preserves fonts, colors, fills, borders, number formats, merged cells, conditional formatting, images, charts, and print settings through native Office automation.
-- Creates timestamped output folders and a split log workbook.
-- Tries Microsoft Excel first and falls back to WPS Spreadsheet COM.
+- Exactly one split column per worksheet; direct value discovery with no mapping.
+- Automatic or manual detection of multiple tables in one worksheet.
+- Multi-value rows such as `Manager A/Manager B` are included in both outputs.
+- Per-sheet empty-output policy: keep the formatted empty sheet or remove it.
+- Reusable JSON rule templates and a `{value}` filename template.
+- Timestamped output folder and detailed split log.
+- Full preflight for column bounds, table detection, blank split cells, and value coverage across worksheets.
+- Safe tolerance for whitespace, full-width/half-width forms, ASCII case, and numeric text; no unsafe fuzzy merging.
+- Windows uses Microsoft Excel COM and falls back to WPS COM; macOS uses Microsoft Excel for Mac through xlwings/appscript.
+
+## Formatting strategy
+
+The source workbook is copied byte-for-byte for every target. Native Office automation then deletes non-matching rows bottom-up. Kept cells are never recreated, so fonts, fills, borders, number formats, formulas, merged cells, conditional formatting, validation, comments, images, charts, shapes, dimensions, freeze panes, and print settings remain under Office's native save behavior.
 
 ## Requirements
 
-- 64-bit Windows 10 or Windows 11.
-- Microsoft Excel desktop or a WPS Spreadsheet edition with COM/VBA support.
-- Python 3.10–3.12 when running from source.
+- Windows 10/11 with desktop Microsoft Excel or a WPS edition that exposes COM/VBA; or
+- macOS Intel/Apple Silicon with Microsoft Excel for Mac and Automation permission;
+- Python 3.10–3.12 only when running from source.
 
-## Quick Start
+## Build and test
 
-Double-click `run_portable.bat`. On Windows 11, it can install Python 3.12 through `winget` when Python is missing. Then drag an Excel file into the application, configure each worksheet, and start the split.
+Windows: run `build_exe.bat`. macOS: run `./build_macos.sh`.
 
-To build a standalone executable, run `build_exe.bat`. The output is `dist\Excel地区拆分工具.exe`.
+```bash
+python -m unittest discover -s tests -v
+python -m compileall -q region_split
+```
 
-## Mapping Worksheet
-
-The workbook must contain a worksheet named `对应关系`. Column A contains regions; column B contains managers.
+The anonymized fixture covers multi-row headers, multiple tables per sheet, overlapping managers, empty-sheet handling, formulas, styles, and a preserved chart sheet. GitHub Actions tests Windows/macOS and can build Windows x64, macOS Intel, and macOS Apple Silicon artifacts.
 
 ## Privacy
 
-All processing happens locally. Workbook data is never uploaded. The repository contains no customer workbooks or production data.
+Processing is fully local. Source workbooks are opened read-only and never overwritten. No workbook data is uploaded.
 
 ## License
 
 MIT License.
-

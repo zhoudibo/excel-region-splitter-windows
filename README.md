@@ -1,161 +1,135 @@
-# Excel 地区拆分工具｜Excel Region Splitter for Windows
+# Excel 多 Sheet 通用拆分工具
 
 [![Windows 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows)](https://www.microsoft.com/windows/)
+[![macOS](https://img.shields.io/badge/macOS-Intel%20%7C%20Apple%20Silicon-111111?logo=apple)](https://www.apple.com/macos/)
 [![Python](https://img.shields.io/badge/Python-3.10--3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Excel](https://img.shields.io/badge/Microsoft%20Excel-COM-217346?logo=microsoftexcel&logoColor=white)](https://www.microsoft.com/microsoft-365/excel)
-[![WPS](https://img.shields.io/badge/WPS%20Spreadsheet-Compatible-D32F2F)](https://www.wps.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-一款面向 Windows 10/11 的开源 Excel 文件拆分工具：按照地区、区域经理或两者映射关系，将一个包含多个 Sheet、甚至单个 Sheet 内多个表格的工作簿，批量拆分为多个 Excel 文件，并最大程度保留原始字体、颜色、背景、边框、合并单元格、条件格式、图片、图表与打印设置。
+跨 Windows 11 与 macOS 的本地 Excel 单列拆分工具。每个 Sheet 只需选择一个拆分列，列中的地区、经理、部门、门店等实际值会直接成为输出文件标识，不需要主字段、辅助字段或对应关系映射。工具通过本机 Excel/WPS 处理完整副本，最大化保留字体、颜色、背景、边框、公式、合并单元格、图片、图表和打印设置。
 
-> English documentation: [README_EN.md](README_EN.md)
+> [English README](README_EN.md)
 
-## 为什么使用它
+## 适用场景
 
-常见 Python Excel 库会重新创建单元格，复杂报表拆分后容易丢失格式。本工具采用 Windows COM 自动化：先完整复制原工作簿，再调用本机 Microsoft Excel 或 WPS 表格删除不匹配的数据行。保留的数据单元格不会被重建。
+- 各 Sheet 的表头行数和拆分列不同；每个 Sheet 只能选一个拆分列；
+- 一个 Sheet 中纵向存在多张独立表格；
+- 一条记录包含多个负责人，例如 `经理甲/经理乙`，需要同时进入两个目标文件；
+- 某些 Sheet 参与拆分，某些完整保留，某些不输出；
+- 目标无数据时，可保留仅含结构/表头的空表或删除整个 Sheet；
+- 拆分后不能出现筛选产生的空白数据行。
 
-适合这些场景：
+## 为什么格式保真度更高
 
-- 销售报表按地区、区域、分公司或经理拆分；
-- 人事、医院、渠道、门店、客户明细按组织归属批量导出；
-- 一个 Excel 有多个 Sheet，每个 Sheet 的表头和拆分列不同；
-- 一个 Sheet 内纵向排列多张表，每张表均需独立筛选；
-- 一条记录包含多个经理，例如 `经理甲/经理乙`，需要同时进入多个输出文件；
-- 拆分后必须保留 Excel/WPS 原始格式和对象。
+工具不会用 Python 重新创建单元格，而是：
 
-## 核心功能
+```mermaid
+flowchart LR
+    A["完整复制源工作簿"] --> B["本机 Excel/WPS 打开副本"]
+    B --> C["识别 Sheet 内每张表"]
+    C --> D["从下往上删除不匹配行"]
+    D --> E["原位保存目标文件与日志"]
+```
+
+保留数据行不被重写。因此字体、填充、边框、数字格式、条件格式、数据验证、批注、图片、图表、形状、行高、列宽、冻结窗格与页面设置均由 Office 自身保存。删除整行会让下方内容上移，这是消除拆分空行所必需的。
+
+## 功能
 
 | 功能 | 说明 |
 |---|---|
-| 图形界面 | 选择或拖拽 `.xlsx`、`.xlsm`、`.xls` 文件 |
-| 自动映射 | 读取 `对应关系` Sheet：A 列地区，B 列经理 |
-| 三种 Sheet 模式 | `拆分`、`保留`、`不保留` |
-| 多表格识别 | 自动识别同一 Sheet 中多组“地区/地区经理”表头 |
-| 多经理重叠 | 支持 `/`、`、`、逗号、分号等分隔符 |
-| 删除空行 | 从下往上删除不匹配的数据行，避免输出空白行 |
-| 空表策略 | 无目标地区数据时可保留空表或删除整个 Sheet |
-| 高保真 | 复制整个工作簿后原位处理，不用 openpyxl 重建单元格 |
-| 自动输出 | 输出到源文件目录下的 `拆分结果_时间戳` 文件夹 |
-| 拆分日志 | 生成地区、经理、Sheet、保留/移除行数统计 |
-| Excel/WPS 回退 | Excel 无法打开时自动尝试 WPS COM |
+| 跨平台 | Windows 10/11；macOS Intel 与 Apple Silicon |
+| Office 后端 | Windows：Microsoft Excel，失败后尝试 WPS；macOS：Microsoft Excel for Mac |
+| 文件选择 | 图形界面选择或拖拽 `.xlsx`、`.xlsm`、`.xls` |
+| Sheet 三种模式 | 拆分、保留、不保留 |
+| 单列直拆 | 每个拆分 Sheet 只选择一列，列值直接作为输出目标 |
+| 多表识别 | 自动识别同一 Sheet 内多组表头，也可手动配置多张表 |
+| 重叠关系 | 支持 `/`、`、`、逗号、分号、竖线、`+` 等分隔符 |
+| 空表策略 | 每个 Sheet 可选保留空表或删除 Sheet |
+| 文件名模板 | 支持 `{value}`；例如 `华北.xlsx` |
+| 配置模板 | 规则可导入/导出 JSON，下次复用 |
+| 自动输出 | 源文件旁创建 `拆分结果_时间戳` |
+| 运行日志 | 生成拆分值、Sheet、模式、表格数和行数统计 |
+| 完整预检 | 检查列范围、表格识别、空值比例及跨 Sheet 拆分值覆盖 |
+| 安全容错 | 自动兼容空格、全角/半角、英文大小写及数字文本差异；不擅自模糊合并 |
 
-## 快速开始
+## 输入规则
 
-### 方法一：便携启动（推荐）
+读取文件后，为每个需要处理的 Sheet 选择：处理方式、唯一拆分列、表头行（可选）和无数据策略。程序直接读取所选列的数据，例如选择 A 列后，`华北`、`华东` 会生成 `华北.xlsx`、`华东.xlsx`。不再读取或要求“对应关系”Sheet。
 
-1. 下载或克隆仓库。
-2. 双击 `run_portable.bat`。
-3. 若 Win11 未安装 Python，脚本会通过 `winget` 安装 Python 3.12。
-4. 工具打开后拖入 Excel，确认每个 Sheet 的模式，然后点击“一键开始拆分”。
-
-首次运行需要联网安装依赖；以后可离线使用。Excel 数据不会上传到服务器。
-
-### 方法二：构建单文件 EXE
-
-双击：
-
-```bat
-build_exe.bat
-```
-
-完成后运行：
+同一 Sheet 有多张特殊表时，可在手动配置栏填写：
 
 ```text
-dist\Excel地区拆分工具.exe
+拆分列：A
+表头行：1-3;10;20-22
 ```
 
-## Excel 文件要求
+分号分隔的表头范围分别对应三张纵向表，三张表都使用该 Sheet 唯一选择的 A 列拆分。
+可直接复制并修改 [通用 JSON 规则示例](examples/general-template.json)。
 
-工作簿必须包含名为 `对应关系` 的 Sheet：
+## 使用方式
 
-| A 列：地区 | B 列：地区经理 |
-|---|---|
-| 华北一区 | 经理甲 |
-| 华北二区 | 经理乙 |
-| 华东一区 | 经理丙 |
+### Windows 11
 
-业务 Sheet 的表头可使用：`地区`、`区域`、`大区`、`所属地区`、`地区经理`、`经理`、`负责人` 等。界面可为每个 Sheet 选择自动识别、按地区、按经理或地区+经理。
+推荐从 GitHub Actions/Release 下载 Windows x64 EXE，双击运行。源码方式可双击 `run_portable.bat`；首次运行会准备 Python 环境并安装依赖。构建 EXE 使用 `build_exe.bat`。
 
-## 输出示例
+要求安装 Microsoft Excel 桌面版，或带 COM/VBA 组件的 WPS 表格完整版。运行前先关闭源工作簿。
+
+### macOS
+
+下载与芯片匹配的应用：Intel 或 Apple Silicon。首次打开未签名的本地构建时，可在 Finder 中右键应用并选择“打开”。首次读取 Excel 时，在“系统设置 → 隐私与安全性 → 自动化”中允许本工具控制 Microsoft Excel。
+
+源码构建：
+
+```bash
+chmod +x build_macos.sh
+./build_macos.sh
+```
+
+macOS 必须安装 Microsoft Excel for Mac；WPS for Mac 不提供本工具所需的等价自动化能力。
+
+若出现 `-1743`，表示 macOS 自动化权限被拒绝。V2.2.1 会一键打开“隐私与安全性 → 自动化”；新安装包使用固定 Bundle ID `com.zhoudibo.excelmultisheetsplitter`，更新版本后权限识别更稳定。
+
+## 输出
 
 ```text
 源文件所在目录/
 ├─ 部门整体数据.xlsx
-└─ 拆分结果_20260812_153000/
-   ├─ 华北一区_经理甲.xlsx
-   ├─ 华北二区_经理乙.xlsx
-   ├─ 华东一区_经理丙.xlsx
+└─ 拆分结果_20260815_153000/
+   ├─ 华北一区.xlsx
+   ├─ 华北二区.xlsx
+   ├─ 华东一区.xlsx
    └─ 拆分日志.xlsx
 ```
 
-## 格式保留原理
+源文件只读打开，程序始终修改副本，不覆盖源文件。
 
-```mermaid
-flowchart LR
-    A[原始 Excel] --> B[完整复制工作簿]
-    B --> C[Excel/WPS COM 打开副本]
-    C --> D[识别每个 Sheet 和表格]
-    D --> E[从下往上删除不匹配数据行]
-    E --> F[保存地区文件与拆分日志]
+## 验证
+
+仓库包含匿名工作簿 `tests/fixtures/anonymous_multi_sheet.xlsx`，覆盖：多行表头、单 Sheet 多表、重叠经理、单目标空表策略、保留含图表 Sheet、公式及多种样式。
+
+```bash
+python -m unittest discover -s tests -v
+python -m compileall -q region_split
 ```
 
-保留的数据行不会被重写，因此可最大程度保留：
+当前测试还会验证单列多表识别、多值重复进入多个输出、旧版规则迁移及删除计划。GitHub Actions 在 Windows 和 macOS、Python 3.11/3.12 上运行测试，并可构建 Windows x64、macOS Intel、macOS Apple Silicon 三种便携包。
 
-- 字体、字号、字体颜色、背景填充、边框、对齐与数字格式；
-- 合并单元格、行高、列宽、隐藏、分组、冻结窗格；
-- 条件格式、数据验证、图片、图表、形状、打印区域与页面设置。
+## 限制与安全
 
-删除整行会让下方内容上移，这是消除拆分空行所必需的。标题、说明、合计等无法归类的结构行默认保留。
+- 加密、工作簿结构保护、外部系统强制占用的文件需先解除限制；
+- Excel/WPS 对删除行时公式、合并区域和图表引用的调整规则仍以桌面软件本身为准，重要文件请先备份；
+- Mac 与 Windows 便携包需分别构建，不能用同一个二进制跨系统运行；
+- 所有数据仅在本机处理，不上传网络；错误日志位于系统临时目录。
 
-## 环境要求
+## 开发、贡献与许可证
 
-- Windows 10/11 64 位；
-- Microsoft Excel 桌面版，或支持 COM/VBA 的 WPS 表格桌面版；
-- 源文件未加密、未启用工作簿结构保护，并在运行前关闭；
-- 从源码运行需要 Python 3.10–3.12。
+从源码运行需要 Python 3.10–3.12：
 
-macOS、网页版 Excel 和网页版 WPS 不支持 Windows COM 高保真拆分。
-
-## 本地开发与测试
-
-```powershell
-py -3.12 -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-python -m unittest discover -s tests -v
+```bash
+python -m venv .venv
+python -m pip install -r requirements.txt
 python main.py
 ```
 
-## 隐私与安全
+贡献前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。项目使用 [MIT License](LICENSE)。
 
-- 工具完全在本机运行，不上传 Excel 数据；
-- 仓库不包含任何真实业务工作簿或客户数据；
-- 错误日志位于 `%TEMP%\Excel地区拆分工具.log`，分享日志前请检查文件路径信息；
-- 建议先备份原始文件。程序始终处理副本，不覆盖源工作簿。
-
-## 常见问题
-
-### 提示 Python was not found
-
-使用 `run_portable.bat`，它会优先通过 Win11 的 `winget` 自动安装 Python 3.12。单位电脑若限制安装，请联系管理员。
-
-### 读取失败或只安装了 WPS
-
-工具会先尝试 `Excel.Application`，失败后尝试 WPS 的 `ket.Application`。WPS 精简版可能不含 COM/VBA，需要安装完整版本或相关组件。
-
-### 输出仍有空白行
-
-保持勾选“删除拆分产生的空白数据行”。工具只删除已识别为其他地区的数据行，不删除原表本身已有的标题间隔或说明行。
-
-## 贡献
-
-欢迎提交 Issue 和 Pull Request。请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。
-
-## 许可证
-
-[MIT License](LICENSE)
-
----
-
-SEO keywords: Excel split tool, Excel splitter, split Excel by column, split workbook by region, WPS Excel automation, Windows Excel COM, Excel 批量拆分, Excel 按地区拆分, Excel 按经理拆分, Excel 保留格式拆分, WPS 表格拆分工具, 多 Sheet 拆分, 多表格筛选。
-
+SEO keywords: Excel split tool, Excel splitter, split Excel by column, Excel format preservation, Excel COM automation, WPS automation, macOS Excel automation, Excel 批量拆分, Excel 按地区拆分, Excel 按经理拆分, Excel 保留格式拆分, 多 Sheet 拆分, 单 Sheet 多表格筛选, WPS 表格拆分工具。
